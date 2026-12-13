@@ -1,10 +1,18 @@
 package app.siesta.tracker
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -15,12 +23,34 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val CHANNEL_LIVE = "siesta_live"
+        private const val CHANNEL_EVENTS = "siesta_events"
+        private const val NOTIF_LIVE_ID = 1001
+        private const val NOTIF_EVENT_ID = 1002
+    }
+
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && ::webView.isInitialized) {
+            webView.post {
+                webView.evaluateJavascript("window.SiestaApp && window.SiestaApp.render()", null)
+            }
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -45,9 +75,128 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val liveChannel = NotificationChannel(
+                CHANNEL_LIVE,
+                "Siesta en curso",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Muestra el cronómetro en vivo mientras el bebé duerme"
+                setShowBadge(false)
+            }
+            val eventChannel = NotificationChannel(
+                CHANNEL_EVENTS,
+                "Avisos de siesta",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Avisos cuando se inicia o termina una siesta o se acerca el SweetSpot"
+            }
+            nm.createNotificationChannel(liveChannel)
+            nm.createNotificationChannel(eventChannel)
+        }
+    }
+
+    private fun hasPostNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPostNotificationPermission()) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun buildContentIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    inner class SiestaBridge {
+        @JavascriptInterface
+        fun hasNotificationPermission(): Boolean {
+            return this@MainActivity.hasPostNotificationPermission()
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            runOnUiThread {
+                ensureNotificationPermission()
+            }
+        }
+
+        @JavascriptInterface
+        fun setActiveSleep(type: String, startMs: Long, babyName: String) {
+            if (!hasPostNotificationPermission()) return
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val who = babyName.trim()
+            val title = if (type == "night") {
+                if (who.isNotEmpty()) "🌙 Noche de $who en curso" else "🌙 Sueño nocturno en curso"
+            } else {
+                if (who.isNotEmpty()) "💤 Siesta de $who en curso" else "💤 Siesta en curso"
+            }
+            val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(startMs))
+            val builder = NotificationCompat.Builder(this@MainActivity, CHANNEL_LIVE)
+                .setSmallIcon(R.drawable.ic_stat_siesta)
+                .setContentTitle(title)
+                .setContentText("Inicio a las $timeStr")
+                .setWhen(startMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                .setContentIntent(buildContentIntent())
+
+            try {
+                nm.notify(NOTIF_LIVE_ID, builder.build())
+            } catch (_: SecurityException) {
+            }
+        }
+
+        @JavascriptInterface
+        fun clearActiveSleep() {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIF_LIVE_ID)
+        }
+
+        @JavascriptInterface
+        fun notifyEvent(title: String, body: String) {
+            if (!hasPostNotificationPermission()) return
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val builder = NotificationCompat.Builder(this@MainActivity, CHANNEL_EVENTS)
+                .setSmallIcon(R.drawable.ic_stat_siesta)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setContentIntent(buildContentIntent())
+
+            try {
+                nm.notify(NOTIF_EVENT_ID, builder.build())
+            } catch (_: SecurityException) {
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        createNotificationChannels()
+        ensureNotificationPermission()
 
         webView = WebView(this).apply {
             setBackgroundColor(0xFF0D1221.toInt())
@@ -66,6 +215,8 @@ class MainActivity : AppCompatActivity() {
             allowFileAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
+
+        webView.addJavascriptInterface(SiestaBridge(), "SiestaNative")
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(

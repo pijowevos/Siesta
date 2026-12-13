@@ -2,6 +2,8 @@
   'use strict';
 
   var TABLE_NAME = 'siesta_families';
+  var PUSH_TABLE_NAME = 'siesta_push_subscriptions';
+  var DEVICE_ID_KEY = 'siesta_device_id';
   var DEFAULT_CONFIG = {
     supabaseUrl: 'https://gvleupnanmlnngxdtfxp.supabase.co',
     supabaseKey: 'sb_publishable_vwfVjcaIfBjPHm59xq0e8Q_jeyB78gq'
@@ -255,6 +257,10 @@
     return pullRemote(syncCfg).then(function (remotePayload) {
       var latestLocal = S.load();
       var merged = remotePayload ? mergeStates(latestLocal, remotePayload) : latestLocal;
+      if (!remotePayload && !(merged.profile && merged.profile.birthDate) && (!merged.entries || merged.entries.length === 0)) {
+        setStatus('ok', 'Sin datos aún');
+        return merged;
+      }
       merged.sync = Object.assign({}, latestLocal.sync, { lastSyncMs: Date.now() });
       S.save(merged, { skipSync: true });
       return pushRemote(syncCfg, merged).then(function () {
@@ -264,6 +270,41 @@
     }).catch(function (err) {
       setStatus('error', 'Error: ' + (err && err.message ? err.message : 'red'));
       return null;
+    });
+  }
+
+  function joinFamily(familyCode) {
+    var S = global.SiestaStore;
+    if (!S) return Promise.reject(new Error('Almacenamiento no disponible'));
+    var code = String(familyCode || '').trim().toUpperCase();
+    if (code.length < 6) {
+      return Promise.reject(new Error('El código debe tener al menos 6 caracteres'));
+    }
+    var localState = S.load();
+    var cfg = {
+      enabled: true,
+      supabaseUrl: (localState.sync && localState.sync.supabaseUrl) || DEFAULT_CONFIG.supabaseUrl,
+      supabaseKey: (localState.sync && localState.sync.supabaseKey) || DEFAULT_CONFIG.supabaseKey,
+      familyCode: code
+    };
+
+    setStatus('syncing', 'Conectando...');
+    return pullRemote(cfg).then(function (remotePayload) {
+      var hasProfile = Boolean(remotePayload && remotePayload.profile && remotePayload.profile.birthDate);
+      var hasEntries = Boolean(remotePayload && Array.isArray(remotePayload.entries) && remotePayload.entries.length > 0);
+      if (!remotePayload || (!hasProfile && !hasEntries)) {
+        setStatus('idle', '');
+        return { found: false, state: null };
+      }
+      var latestLocal = S.load();
+      var merged = mergeStates(latestLocal, remotePayload);
+      merged.sync = Object.assign({}, cfg, { lastSyncMs: Date.now() });
+      S.save(merged, { skipSync: true });
+      setStatus('ok', 'Sincronizado');
+      return { found: true, state: merged };
+    }).catch(function (err) {
+      setStatus('error', 'Error: ' + (err && err.message ? err.message : 'red'));
+      throw err;
     });
   }
 
@@ -289,7 +330,7 @@
       if (isConfigured(st.sync)) {
         syncNow();
       }
-    }, 15000);
+    }, 10000);
   }
 
   function stopPolling() {
@@ -299,6 +340,156 @@
 
   function getStatus() {
     return statusInfo;
+  }
+
+  function getDeviceId() {
+    try {
+      var id = global.localStorage ? global.localStorage.getItem(DEVICE_ID_KEY) : '';
+      if (id && id.length >= 4) return id;
+      id = 'dev_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      if (global.localStorage) global.localStorage.setItem(DEVICE_ID_KEY, id);
+      return id;
+    } catch (e) {
+      return 'dev_temp_' + Date.now().toString(36);
+    }
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    var str = String(base64String || '');
+    var padding = '='.repeat((4 - (str.length % 4)) % 4);
+    var base64 = (str + padding).replace(/-/g, '+').replace(/_/g, '/');
+    var rawData = atob(base64);
+    var outputArray = new Uint8Array(rawData.length);
+    for (var i = 0; i < rawData.length; i++) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  function isPushSupported() {
+    if (global.SiestaNative) return false;
+    var loc = global.location || {};
+    var isSecure = loc.protocol === 'https:' || loc.hostname === 'localhost' || loc.hostname === '127.0.0.1';
+    if (!isSecure) return false;
+    return Boolean(
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      'PushManager' in global &&
+      typeof global.Notification !== 'undefined'
+    );
+  }
+
+  function getPushSubscription() {
+    if (!isPushSupported()) return Promise.resolve(null);
+    return navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg || !reg.pushManager) return null;
+      return reg.pushManager.getSubscription();
+    }).catch(function () {
+      return null;
+    });
+  }
+
+  function subscribePush() {
+    var S = global.SiestaStore;
+    if (!S) return Promise.reject(new Error('Almacenamiento no disponible'));
+    var syncCfg = S.load().sync;
+    if (!isConfigured(syncCfg)) {
+      return Promise.reject(new Error('Conecta primero el código de familia'));
+    }
+    if (!isPushSupported()) {
+      return Promise.reject(new Error('Push no compatible en este navegador'));
+    }
+
+    return global.Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') {
+        throw new Error('Permiso de notificaciones denegado');
+      }
+      var headers = { 'apikey': syncCfg.supabaseKey };
+      if (syncCfg.supabaseKey && syncCfg.supabaseKey.indexOf('sb_publishable_') !== 0) {
+        headers['Authorization'] = 'Bearer ' + syncCfg.supabaseKey;
+      }
+      return fetch(syncCfg.supabaseUrl + '/functions/v1/siesta-push?action=vapid', {
+        method: 'GET',
+        headers: headers
+      });
+    }).then(function (res) {
+      if (!res.ok) throw new Error('Error al obtener clave Push (HTTP ' + res.status + ')');
+      return res.json();
+    }).then(function (data) {
+      if (!data || !data.publicKey) throw new Error('Clave Push inválida');
+      return navigator.serviceWorker.ready.then(function (reg) {
+        return reg.pushManager.getSubscription().then(function (existing) {
+          if (existing) return existing;
+          return reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(data.publicKey)
+          });
+        });
+      });
+    }).then(function (sub) {
+      var subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+      var headers = buildHeaders(syncCfg);
+      headers['Prefer'] = 'resolution=merge-duplicates,return=minimal';
+      return fetch(syncCfg.supabaseUrl + '/rest/v1/' + PUSH_TABLE_NAME + '?on_conflict=family_code,endpoint', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({
+          family_code: syncCfg.familyCode,
+          device_id: getDeviceId(),
+          endpoint: sub.endpoint,
+          subscription: subJson,
+          updated_at: new Date().toISOString()
+        })
+      }).then(function (res) {
+        if (!res.ok) throw new Error('No se pudo guardar suscripción (HTTP ' + res.status + ')');
+        return sub;
+      });
+    });
+  }
+
+  function unsubscribePush() {
+    var S = global.SiestaStore;
+    var syncCfg = S ? S.load().sync : null;
+    return getPushSubscription().then(function (sub) {
+      if (!sub) return false;
+      var endpoint = sub.endpoint;
+      var delPromise = Promise.resolve();
+      if (isConfigured(syncCfg) && endpoint) {
+        var delUrl = syncCfg.supabaseUrl + '/rest/v1/' + PUSH_TABLE_NAME +
+          '?family_code=eq.' + encodeURIComponent(syncCfg.familyCode) +
+          '&endpoint=eq.' + encodeURIComponent(endpoint);
+        delPromise = fetch(delUrl, {
+          method: 'DELETE',
+          headers: buildHeaders(syncCfg)
+        }).catch(function () {});
+      }
+      return delPromise.then(function () {
+        return sub.unsubscribe();
+      });
+    });
+  }
+
+  function notifyPartnerPush(title, body) {
+    var S = global.SiestaStore;
+    if (!S) return Promise.resolve(false);
+    var syncCfg = S.load().sync;
+    if (!isConfigured(syncCfg)) return Promise.resolve(false);
+
+    return fetch(syncCfg.supabaseUrl + '/functions/v1/siesta-push', {
+      method: 'POST',
+      headers: buildHeaders(syncCfg),
+      body: JSON.stringify({
+        action: 'notify',
+        familyCode: syncCfg.familyCode,
+        senderDeviceId: getDeviceId(),
+        title: title,
+        body: body
+      })
+    }).then(function (res) {
+      return res.ok;
+    }).catch(function () {
+      return false;
+    });
   }
 
   global.SiestaSync = {
@@ -311,10 +502,18 @@
     encodeSnapshotLink: encodeSnapshotLink,
     decodeSnapshotLink: decodeSnapshotLink,
     mergeStates: mergeStates,
+    joinFamily: joinFamily,
     syncNow: syncNow,
     schedulePush: schedulePush,
     startPolling: startPolling,
     stopPolling: stopPolling,
-    getStatus: getStatus
+    getStatus: getStatus,
+    getDeviceId: getDeviceId,
+    urlBase64ToUint8Array: urlBase64ToUint8Array,
+    isPushSupported: isPushSupported,
+    getPushSubscription: getPushSubscription,
+    subscribePush: subscribePush,
+    unsubscribePush: unsubscribePush,
+    notifyPartnerPush: notifyPartnerPush
   };
 })(window);

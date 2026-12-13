@@ -18,10 +18,72 @@
     confirmReset: false,
     showSql: false,
     recentNapFeedback: null,
-    notifiedKeys: {}
+    notifiedKeys: {},
+    pushSubscribed: false,
+    lastActiveSig: null
   };
 
   var currentSchedule = null;
+
+  function isEditingText() {
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function getActiveSignature(active) {
+    return active ? (String(active.type || 'nap') + ':' + String(active.startMs)) : 'none';
+  }
+
+  function syncNativeNotification(state) {
+    var nativeBridge = global.SiestaNative;
+    if (!nativeBridge) return;
+    try {
+      if (state && state.activeSession) {
+        if (typeof nativeBridge.setActiveSleep === 'function') {
+          nativeBridge.setActiveSleep(
+            String(state.activeSession.type || 'nap'),
+            Number(state.activeSession.startMs),
+            String((state.profile && state.profile.name) || '')
+          );
+        }
+      } else if (typeof nativeBridge.clearActiveSleep === 'function') {
+        nativeBridge.clearActiveSleep();
+      }
+    } catch (e) {}
+  }
+
+  function notifyLocalPartnerChange(prevSig, nextState) {
+    var nextSig = getActiveSignature(nextState && nextState.activeSession);
+    if (prevSig === null || nextSig === prevSig) {
+      ui.lastActiveSig = nextSig;
+      return;
+    }
+    var babyLabel = (nextState && nextState.profile && nextState.profile.name) ? nextState.profile.name : 'Tu bebé';
+    var title = '';
+    var body = '';
+    if (nextState && nextState.activeSession) {
+      var isNight = nextState.activeSession.type === 'night';
+      title = isNight ? '🌙 Sueño nocturno iniciado' : '💤 Siesta iniciada';
+      body = babyLabel + ' empezó a dormir a las ' + E.formatTime(nextState.activeSession.startMs);
+    } else {
+      title = '☀️ Despertó';
+      body = babyLabel + ' terminó la sesión de sueño';
+    }
+    ui.lastActiveSig = nextSig;
+
+    if (global.SiestaNative && typeof global.SiestaNative.notifyEvent === 'function') {
+      try { global.SiestaNative.notifyEvent(title, body); } catch (e) {}
+    } else if (typeof global.Notification !== 'undefined' && global.Notification.permission === 'granted' && document.hidden) {
+      try {
+        new global.Notification(title, { body: body, icon: 'icons/icon-192.png' });
+      } catch (e) {}
+    }
+    if (!document.hidden) {
+      showToast(title + ' · ' + body, false);
+    }
+  }
 
   function esc(str) {
     return String(str || '')
@@ -80,7 +142,16 @@
           '<h1 class="onboard-title">Siesta</h1>' +
           '<p class="onboard-sub">Predicción adaptativa de siestas y ventanas de vigilia que aprende del ritmo real de tu bebé.</p>' +
         '</div>' +
+        '<form id="onboarding-join-form" class="card-panel form-stack">' +
+          '<div class="panel-title">👨‍👩‍👦 ¿Ya tienes código de familia?</div>' +
+          '<div class="panel-sub">Si ya usáis Siesta en otro móvil, introduce el código y cargaremos automáticamente el perfil del bebé, todo su historial y el contador en vivo.</div>' +
+          '<div class="row-2">' +
+            '<input id="ob-family-code" class="input" type="text" maxlength="24" autocomplete="off" autocapitalize="characters" placeholder="Ej. OLIVER-8421">' +
+            '<button type="submit" id="ob-join-btn" class="btn-block primary">Conectar</button>' +
+          '</div>' +
+        '</form>' +
         '<form id="onboarding-form" class="card-panel form-stack">' +
+          '<div class="panel-title">👶 O crear perfil nuevo</div>' +
           '<div class="field">' +
             '<label for="ob-name">Nombre del bebé (opcional)</label>' +
             '<input id="ob-name" class="input" type="text" maxlength="30" placeholder="Ej. Leo, Sofía...">' +
@@ -710,6 +781,31 @@
           '<button type="button" class="btn-block" data-action="copy-pair-link">🔗 Enlace pareja</button>' +
         '</div>' +
         '<button type="button" class="btn-block" data-action="share-snapshot">📤 Compartir estado puntual (WhatsApp)</button>' +
+        (function () {
+          if (global.SiestaNative && typeof global.SiestaNative.hasNotificationPermission === 'function') {
+            var hasPerm = false;
+            try { hasPerm = Boolean(global.SiestaNative.hasNotificationPermission()); } catch (e) {}
+            return hasPerm
+              ? '<div class="panel-sub" style="color:var(--accent)">✓ Contador fijo en barra de notificaciones Android activado</div>'
+              : '<button type="button" class="btn-block" data-action="request-native-notif">🔔 Permitir contador fijo en barra de notificaciones (Android)</button>';
+          }
+          if (Y && Y.isPushSupported()) {
+            if (sy.enabled) {
+              return (
+                '<button type="button" class="btn-block ' + (ui.pushSubscribed ? '' : 'primary') + '" data-action="toggle-push">' +
+                  (ui.pushSubscribed ? '🔔 Avisos Push (app cerrada): Activados' : '🔕 Activar avisos Push en este móvil (app cerrada)') +
+                '</button>'
+              );
+            }
+            return '<div class="panel-sub">Conecta primero el código de familia para activar avisos Push cuando la app esté cerrada.</div>';
+          }
+          var isIOS = /iPhone|iPad|iPod/i.test((navigator && navigator.userAgent) || '');
+          var isStandalone = Boolean(global.navigator && global.navigator.standalone) || (global.matchMedia && global.matchMedia('(display-mode: standalone)').matches);
+          if (isIOS && !isStandalone) {
+            return '<div class="panel-sub">📱 En iPhone: añade Siesta a tu <strong>Pantalla de inicio</strong> (desde Safari → Compartir) y ábrela desde ese icono para activar avisos Push.</div>';
+          }
+          return '';
+        })() +
         '<details>' +
           '<summary class="panel-sub" style="cursor:pointer">Servidor Supabase (ya configurado ✓)</summary>' +
           '<div class="form-stack" style="margin-top:10px">' +
@@ -983,6 +1079,8 @@
     if (!root) return;
     var state = S.load();
     applyTheme(state.settings.theme);
+    syncNativeNotification(state);
+    ui.lastActiveSig = getActiveSignature(state.activeSession);
 
     if (!state.profile.birthDate) {
       root.innerHTML = renderOnboarding(state) + renderModal(state);
@@ -1356,15 +1454,27 @@
     }
 
     if (action === 'start-nap') {
-      S.startSession('nap', Date.now());
-      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      var nowNapMs = Date.now();
+      S.startSession('nap', nowNapMs);
+      ui.lastActiveSig = getActiveSignature(S.load().activeSession);
+      if (Y) {
+        var bNameNap = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('💤 ' + bNameNap + ' empezó siesta', 'Inicio a las ' + E.formatTime(nowNapMs));
+      }
+      ui.selectedDayKey = E.toLocalDateKey(nowNapMs);
       render();
       return;
     }
 
     if (action === 'start-night') {
-      S.startSession('night', Date.now());
-      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      var nowNightMs = Date.now();
+      S.startSession('night', nowNightMs);
+      ui.lastActiveSig = getActiveSignature(S.load().activeSession);
+      if (Y) {
+        var bNameNight = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('🌙 ' + bNameNight + ' empezó noche', 'Inicio a las ' + E.formatTime(nowNightMs));
+      }
+      ui.selectedDayKey = E.toLocalDateKey(nowNightMs);
       render();
       return;
     }
@@ -1374,12 +1484,22 @@
         N.stop();
       }
       var res = S.stopSession(Date.now());
+      ui.lastActiveSig = getActiveSignature(S.load().activeSession);
       if (res.entry && res.entry.type === 'nap') {
         var dur = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
         ui.recentNapFeedback = { entryId: res.entry.id, durMin: dur };
         showToast('Siesta guardada (' + E.formatDuration(dur) + ')', false);
+        if (Y) {
+          var bNameStopNap = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+          Y.notifyPartnerPush('☀️ ' + bNameStopNap + ' despertó', 'Siesta de ' + E.formatDuration(dur));
+        }
       } else {
         showToast('Buenos días ☀️ Sueño nocturno guardado', false);
+        if (Y && res.entry) {
+          var durNight = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
+          var bNameStopNight = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+          Y.notifyPartnerPush('☀️ ' + bNameStopNight + ' despertó', 'Noche de ' + E.formatDuration(durNight));
+        }
       }
       render();
       return;
@@ -1405,12 +1525,14 @@
       if (!state.activeSession) return;
       var delta = parseInt(target.getAttribute('data-delta') || '0', 10);
       S.adjustActiveStart(state.activeSession.startMs + delta * E.MIN_MS);
+      ui.lastActiveSig = getActiveSignature(S.load().activeSession);
       render();
       return;
     }
 
     if (action === 'cancel-active') {
       S.cancelActiveSession();
+      ui.lastActiveSig = 'none';
       showToast('Temporizador cancelado', false);
       render();
       return;
@@ -1533,6 +1655,7 @@
       if (m.mode === 'edit-active') {
         S.adjustActiveStart(sMs2);
         S.updateActiveMeta({ place: m.place, quality: m.quality, note: m.note });
+        ui.lastActiveSig = getActiveSignature(S.load().activeSession);
         showToast('Sesión en curso actualizada', false);
       } else if (m.mode === 'edit' && m.entryId) {
         S.updateEntry(m.entryId, {
@@ -1573,6 +1696,37 @@
       S.undoDelete();
       ui.toast = null;
       render();
+      return;
+    }
+
+    if (action === 'request-native-notif') {
+      if (global.SiestaNative && typeof global.SiestaNative.requestNotificationPermission === 'function') {
+        try { global.SiestaNative.requestNotificationPermission(); } catch (e) {}
+        setTimeout(render, 1200);
+      }
+      return;
+    }
+
+    if (action === 'toggle-push') {
+      if (!Y) return;
+      if (ui.pushSubscribed) {
+        Y.unsubscribePush().then(function () {
+          ui.pushSubscribed = false;
+          showToast('Avisos Push desactivados en este móvil', false);
+          render();
+        }).catch(function () {
+          showToast('No se pudieron desactivar los avisos', false);
+        });
+      } else {
+        Y.subscribePush().then(function () {
+          ui.pushSubscribed = true;
+          showToast('Avisos Push activados ✓ Recibirás avisos incluso con la app cerrada', false);
+          render();
+        }).catch(function (err) {
+          showToast((err && err.message) ? err.message : 'No se pudieron activar los avisos Push', false);
+          render();
+        });
+      }
       return;
     }
 
@@ -1679,9 +1833,14 @@
       var dedupKey = sched.dayKey + '_' + sched.nextEvent.kind + '_' + Math.round(sched.nextEvent.idealMs / E.MIN_MS);
       if (!ui.notifiedKeys[dedupKey]) {
         ui.notifiedKeys[dedupKey] = true;
+        var remTitle = 'Siesta · ' + sched.nextEvent.label;
+        var remBody = 'SweetSpot en ~' + Math.max(0, Math.round(minsLeft)) + ' min (' + E.formatTime(sched.nextEvent.idealMs) + ')';
+        if (global.SiestaNative && typeof global.SiestaNative.notifyEvent === 'function') {
+          try { global.SiestaNative.notifyEvent(remTitle, remBody); } catch (e) {}
+        }
         try {
-          new global.Notification('Siesta · ' + sched.nextEvent.label, {
-            body: 'SweetSpot en ~' + Math.max(0, Math.round(minsLeft)) + ' min (' + E.formatTime(sched.nextEvent.idealMs) + ')',
+          new global.Notification(remTitle, {
+            body: remBody,
             icon: 'icons/icon-192.png'
           });
         } catch (e) {}
@@ -1793,6 +1952,45 @@
     });
 
     document.addEventListener('submit', function (ev) {
+      if (ev.target && ev.target.id === 'onboarding-join-form') {
+        ev.preventDefault();
+        if (!Y) return;
+        var codeEl = document.getElementById('ob-family-code');
+        var joinBtn = document.getElementById('ob-join-btn');
+        var code = codeEl ? codeEl.value.trim().toUpperCase() : '';
+        if (code.length < 6) {
+          showToast('Introduce un código de familia (mínimo 6 caracteres)', false);
+          return;
+        }
+        if (joinBtn) {
+          joinBtn.disabled = true;
+          joinBtn.textContent = 'Buscando...';
+        }
+        Y.joinFamily(code).then(function (res) {
+          if (res && res.found && res.state) {
+            ui.lastActiveSig = getActiveSignature(res.state.activeSession);
+            ui.selectedDayKey = E.toLocalDateKey(Date.now());
+            ui.tab = 'hoy';
+            var bNameJoin = (res.state.profile && res.state.profile.name) ? res.state.profile.name : 'tu bebé';
+            showToast('¡Conectado! Datos de ' + bNameJoin + ' cargados', false);
+            render();
+          } else {
+            if (joinBtn) {
+              joinBtn.disabled = false;
+              joinBtn.textContent = 'Conectar';
+            }
+            showToast('No encontramos ningún bebé con ese código. Revisa si está bien escrito.', false);
+          }
+        }).catch(function () {
+          if (joinBtn) {
+            joinBtn.disabled = false;
+            joinBtn.textContent = 'Conectar';
+          }
+          showToast('Error al conectar. Revisa tu conexión a internet.', false);
+        });
+        return;
+      }
+
       if (ev.target && ev.target.id === 'onboarding-form') {
         ev.preventDefault();
         var name = document.getElementById('ob-name').value.trim();
@@ -1830,8 +2028,15 @@
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) {
         updateLiveCounters();
-        if (Y) Y.syncNow().then(function (m) { if (m) render(); });
-        if (!ui.modal && (!document.activeElement || document.activeElement.tagName === 'BODY')) {
+        if (Y) {
+          Y.syncNow().then(function (m) {
+            if (m) {
+              notifyLocalPartnerChange(ui.lastActiveSig, m);
+              if (!ui.modal && !isEditingText()) render();
+            }
+          });
+        }
+        if (!ui.modal && !isEditingText()) {
           render();
         }
       }
@@ -1842,7 +2047,7 @@
 
     // Periodic 60s full refresh when idle
     setInterval(function () {
-      if (ui.tab === 'hoy' && !ui.modal && (!document.activeElement || document.activeElement.tagName === 'BODY')) {
+      if (ui.tab === 'hoy' && !ui.modal && !isEditingText()) {
         render();
       }
       checkReminders();
@@ -1913,14 +2118,28 @@
       };
     }
 
+    ui.lastActiveSig = getActiveSignature(S.load().activeSession);
     handleIncomingHash();
     initEvents();
     render();
     registerSW();
     if (Y) {
+      Y.getPushSubscription().then(function (sub) {
+        ui.pushSubscribed = Boolean(sub);
+        if (ui.tab === 'ajustes') render();
+      });
+      Y.syncNow().then(function (merged) {
+        if (merged) {
+          notifyLocalPartnerChange(ui.lastActiveSig, merged);
+          if (!ui.modal && !isEditingText()) render();
+        }
+      });
       Y.startPolling(function (status) {
-        if (status && status.state === 'ok' && !ui.modal && (!document.activeElement || document.activeElement.tagName === 'BODY')) {
-          render();
+        if (status && status.state === 'ok') {
+          notifyLocalPartnerChange(ui.lastActiveSig, S.load());
+          if (!ui.modal && !isEditingText()) {
+            render();
+          }
         }
       });
     }
