@@ -1,0 +1,9 @@
+android/build/
+android/.gradle/
+android/app/build/
+android/app/src/main/assets/
+android/app/src/main/res/mipmap-xxhdpi/
+android/app/src/main/res/mipmap-xxxhdpi/
+dist/
+.DS_Store
+Thumbs.db

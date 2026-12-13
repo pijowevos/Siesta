@@ -1,0 +1,303 @@
+(function (global) {
+  'use strict';
+
+  var TABLE_NAME = 'siesta_families';
+  var pushTimer = null;
+  var pollTimer = null;
+  var onSyncUpdateCallback = null;
+  var statusInfo = {
+    state: 'idle', // 'idle' | 'syncing' | 'ok' | 'error'
+    message: ''
+  };
+
+  function utf8ToBase64Url(str) {
+    var bytes = new TextEncoder().encode(str);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function base64UrlToUtf8(token) {
+    var b64 = String(token || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4 !== 0) b64 += '=';
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  }
+
+  function generateFamilyCode() {
+    var words = ['LUNA', 'SOL', 'NUBE', 'ESTRELLA', 'BRISA', 'ALBA', 'SUEÑO', 'CUNA'];
+    var w = words[Math.floor(Math.random() * words.length)].replace('Ñ', 'N');
+    var num = Math.floor(100 + Math.random() * 900);
+    return w + '-' + num;
+  }
+
+  function getSetupSQL() {
+    return (
+      'create table if not exists public.' + TABLE_NAME + ' (\n' +
+      '  family_code text primary key,\n' +
+      '  payload jsonb not null,\n' +
+      '  updated_at timestamptz not null default now()\n' +
+      ');\n' +
+      'alter table public.' + TABLE_NAME + ' enable row level security;\n' +
+      'create policy "family_access" on public.' + TABLE_NAME + ' for all using (true) with check (true);'
+    );
+  }
+
+  function encodePairingConfig(cfg) {
+    var clean = {
+      u: String(cfg.supabaseUrl || '').trim().replace(/\/+$/, ''),
+      k: String(cfg.supabaseKey || '').trim(),
+      c: String(cfg.familyCode || '').trim().toUpperCase()
+    };
+    return utf8ToBase64Url(JSON.stringify(clean));
+  }
+
+  function decodePairingConfig(token) {
+    var obj = JSON.parse(base64UrlToUtf8(token));
+    if (!obj || !obj.u || !obj.k || !obj.c) {
+      throw new Error('Enlace de emparejamiento inválido.');
+    }
+    return {
+      supabaseUrl: String(obj.u).trim().replace(/\/+$/, ''),
+      supabaseKey: String(obj.k).trim(),
+      familyCode: String(obj.c).trim().toUpperCase()
+    };
+  }
+
+  function encodeSnapshotLink(state) {
+    var cutoff = Date.now() - 7 * 86400000;
+    var recentEntries = [];
+    var entries = state.entries || [];
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].startMs >= cutoff) {
+        recentEntries.push(entries[i]);
+      }
+    }
+    var payload = {
+      v: 2,
+      profile: state.profile,
+      profileUpdatedAt: state.profileUpdatedAt || Date.now(),
+      dayNapOverrides: state.dayNapOverrides || {},
+      activeSession: state.activeSession || null,
+      activeUpdatedAt: state.activeUpdatedAt || 0,
+      deletedIds: state.deletedIds || {},
+      entries: recentEntries
+    };
+    return utf8ToBase64Url(JSON.stringify(payload));
+  }
+
+  function decodeSnapshotLink(token) {
+    var obj = JSON.parse(base64UrlToUtf8(token));
+    if (!obj || !Array.isArray(obj.entries)) {
+      throw new Error('Enlace compartido no válido.');
+    }
+    return obj;
+  }
+
+  /**
+   * Conflict-free LWW + tombstone merge between localState and remoteState.
+   */
+  function mergeStates(localState, remoteState) {
+    if (!remoteState || typeof remoteState !== 'object') return localState;
+
+    var mergedDeleted = Object.assign({}, localState.deletedIds || {});
+    var remDel = remoteState.deletedIds || {};
+    var delKeys = Object.keys(remDel);
+    for (var d = 0; d < delKeys.length; d++) {
+      var dk = delKeys[d];
+      var ts = Number(remDel[dk]) || 0;
+      if (!mergedDeleted[dk] || ts > mergedDeleted[dk]) {
+        mergedDeleted[dk] = ts;
+      }
+    }
+
+    var byId = {};
+    var allEntries = (localState.entries || []).concat(remoteState.entries || []);
+    for (var i = 0; i < allEntries.length; i++) {
+      var e = allEntries[i];
+      if (!e || !e.id) continue;
+      var eUpdated = Number(e.updatedAt) || Number(e.startMs) || 0;
+      var delAt = mergedDeleted[e.id] || 0;
+      if (delAt >= eUpdated) continue;
+
+      var existing = byId[e.id];
+      if (!existing || eUpdated > (Number(existing.updatedAt) || Number(existing.startMs) || 0)) {
+        byId[e.id] = Object.assign({}, e, { updatedAt: eUpdated });
+      }
+    }
+
+    var mergedEntries = Object.keys(byId).map(function (id) { return byId[id]; });
+    mergedEntries.sort(function (a, b) { return a.startMs - b.startMs; });
+
+    var locActTs = Number(localState.activeUpdatedAt) || 0;
+    var remActTs = Number(remoteState.activeUpdatedAt) || 0;
+    var useRemoteActive = remActTs > locActTs;
+    var mergedActive = useRemoteActive ? (remoteState.activeSession || null) : (localState.activeSession || null);
+    var mergedActiveTs = Math.max(locActTs, remActTs);
+
+    var locProfTs = Number(localState.profileUpdatedAt) || 0;
+    var remProfTs = Number(remoteState.profileUpdatedAt) || 0;
+    var mergedProfile = Object.assign({}, localState.profile || {});
+    var mergedProfileTs = locProfTs;
+    if (remoteState.profile && (remProfTs > locProfTs || (!mergedProfile.birthDate && remoteState.profile.birthDate))) {
+      mergedProfile = Object.assign({}, mergedProfile, remoteState.profile);
+      mergedProfileTs = Math.max(locProfTs, remProfTs);
+    }
+
+    var mergedOverrides = Object.assign({}, localState.dayNapOverrides || {}, remoteState.dayNapOverrides || {});
+
+    return {
+      version: 2,
+      profile: mergedProfile,
+      profileUpdatedAt: mergedProfileTs,
+      settings: localState.settings,
+      sync: localState.sync,
+      dayNapOverrides: mergedOverrides,
+      activeSession: mergedActive,
+      activeUpdatedAt: mergedActiveTs,
+      deletedIds: mergedDeleted,
+      entries: mergedEntries
+    };
+  }
+
+  function isConfigured(syncCfg) {
+    return Boolean(syncCfg && syncCfg.enabled && syncCfg.supabaseUrl && syncCfg.supabaseKey && syncCfg.familyCode);
+  }
+
+  function buildHeaders(syncCfg) {
+    return {
+      'Content-Type': 'application/json',
+      'apikey': syncCfg.supabaseKey,
+      'Authorization': 'Bearer ' + syncCfg.supabaseKey
+    };
+  }
+
+  function toSyncPayload(state) {
+    return {
+      version: 2,
+      profile: state.profile,
+      profileUpdatedAt: state.profileUpdatedAt || 0,
+      dayNapOverrides: state.dayNapOverrides || {},
+      activeSession: state.activeSession || null,
+      activeUpdatedAt: state.activeUpdatedAt || 0,
+      deletedIds: state.deletedIds || {},
+      entries: state.entries || []
+    };
+  }
+
+  function setStatus(st, msg) {
+    statusInfo = { state: st, message: msg || '' };
+    if (onSyncUpdateCallback) onSyncUpdateCallback(statusInfo);
+  }
+
+  function pullRemote(syncCfg) {
+    var url = syncCfg.supabaseUrl + '/rest/v1/' + TABLE_NAME + '?family_code=eq.' + encodeURIComponent(syncCfg.familyCode) + '&select=payload';
+    return fetch(url, {
+      method: 'GET',
+      headers: buildHeaders(syncCfg)
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function (rows) {
+      if (!Array.isArray(rows) || rows.length === 0) return null;
+      return rows[0].payload || null;
+    });
+  }
+
+  function pushRemote(syncCfg, state) {
+    var url = syncCfg.supabaseUrl + '/rest/v1/' + TABLE_NAME + '?on_conflict=family_code';
+    var headers = buildHeaders(syncCfg);
+    headers['Prefer'] = 'resolution=merge-duplicates,return=minimal';
+    return fetch(url, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({
+        family_code: syncCfg.familyCode,
+        payload: toSyncPayload(state),
+        updated_at: new Date().toISOString()
+      })
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return true;
+    });
+  }
+
+  function syncNow() {
+    var S = global.SiestaStore;
+    if (!S) return Promise.resolve(null);
+    var localState = S.load();
+    var syncCfg = localState.sync;
+    if (!isConfigured(syncCfg)) return Promise.resolve(null);
+
+    setStatus('syncing', 'Sincronizando...');
+    return pullRemote(syncCfg).then(function (remotePayload) {
+      var latestLocal = S.load();
+      var merged = remotePayload ? mergeStates(latestLocal, remotePayload) : latestLocal;
+      merged.sync = Object.assign({}, latestLocal.sync, { lastSyncMs: Date.now() });
+      S.save(merged, { skipSync: true });
+      return pushRemote(syncCfg, merged).then(function () {
+        setStatus('ok', 'Sincronizado');
+        return merged;
+      });
+    }).catch(function (err) {
+      setStatus('error', 'Error: ' + (err && err.message ? err.message : 'red'));
+      return null;
+    });
+  }
+
+  function schedulePush() {
+    var S = global.SiestaStore;
+    if (!S) return;
+    var state = S.load();
+    if (!isConfigured(state.sync)) return;
+    if (pushTimer) clearTimeout(pushTimer);
+    pushTimer = setTimeout(function () {
+      syncNow();
+    }, 800);
+  }
+
+  function startPolling(onUpdate) {
+    onSyncUpdateCallback = onUpdate || null;
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(function () {
+      if (document.hidden) return;
+      var S = global.SiestaStore;
+      if (!S) return;
+      var st = S.load();
+      if (isConfigured(st.sync)) {
+        syncNow();
+      }
+    }, 15000);
+  }
+
+  function stopPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  function getStatus() {
+    return statusInfo;
+  }
+
+  global.SiestaSync = {
+    TABLE_NAME: TABLE_NAME,
+    generateFamilyCode: generateFamilyCode,
+    getSetupSQL: getSetupSQL,
+    encodePairingConfig: encodePairingConfig,
+    decodePairingConfig: decodePairingConfig,
+    encodeSnapshotLink: encodeSnapshotLink,
+    decodeSnapshotLink: decodeSnapshotLink,
+    mergeStates: mergeStates,
+    syncNow: syncNow,
+    schedulePush: schedulePush,
+    startPolling: startPolling,
+    stopPolling: stopPolling,
+    getStatus: getStatus
+  };
+})(window);

@@ -1,0 +1,1922 @@
+(function (global) {
+  'use strict';
+
+  var E = global.SiestaEngine;
+  var S = global.SiestaStore;
+  var C = global.SiestaCharts;
+  var N = global.SiestaNoise;
+  var Y = global.SiestaSync;
+  var I = global.SiestaImporter;
+
+  var ui = {
+    tab: 'hoy', // 'hoy' | 'resumen' | 'ajustes'
+    selectedDayKey: E.toLocalDateKey(Date.now()),
+    statsDays: 7,
+    modal: null,
+    toast: null,
+    toastTimer: null,
+    confirmReset: false,
+    showSql: false,
+    recentNapFeedback: null,
+    notifiedKeys: {}
+  };
+
+  var currentSchedule = null;
+
+  function esc(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function applyTheme(themePref) {
+    var resolved = themePref || 'auto';
+    if (resolved === 'auto') {
+      resolved = (global.matchMedia && global.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+    }
+    document.documentElement.setAttribute('data-theme', resolved);
+    var metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', resolved === 'light' ? '#FAF8F5' : (resolved === 'oled' ? '#000000' : '#0D1221'));
+    }
+  }
+
+  function getResolvedTheme(themePref) {
+    if (themePref === 'light' || themePref === 'dark' || themePref === 'oled') return themePref;
+    return (global.matchMedia && global.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  }
+
+  function showToast(message, showUndo) {
+    if (ui.toastTimer) clearTimeout(ui.toastTimer);
+    ui.toast = { message: message, showUndo: Boolean(showUndo) };
+    renderToastOnly();
+    ui.toastTimer = setTimeout(function () {
+      ui.toast = null;
+      renderToastOnly();
+    }, 5000);
+  }
+
+  function renderToastOnly() {
+    var existing = document.getElementById('siesta-toast');
+    if (existing) existing.remove();
+    if (!ui.toast) return;
+    var el = document.createElement('div');
+    el.id = 'siesta-toast';
+    el.className = 'toast';
+    el.innerHTML =
+      '<span>' + esc(ui.toast.message) + '</span>' +
+      (ui.toast.showUndo ? '<button type="button" class="toast-undo" data-action="undo-delete">Deshacer</button>' : '');
+    document.body.appendChild(el);
+  }
+
+  function renderOnboarding(state) {
+    var defaultBirth = E.addDaysToKey(E.toLocalDateKey(Date.now()), -180);
+    return (
+      '<main class="onboarding">' +
+        '<div class="onboard-hero">' +
+          '<img class="onboard-logo" src="icons/icon.svg" alt="Siesta">' +
+          '<h1 class="onboard-title">Siesta</h1>' +
+          '<p class="onboard-sub">Predicción adaptativa de siestas y ventanas de vigilia que aprende del ritmo real de tu bebé.</p>' +
+        '</div>' +
+        '<form id="onboarding-form" class="card-panel form-stack">' +
+          '<div class="field">' +
+            '<label for="ob-name">Nombre del bebé (opcional)</label>' +
+            '<input id="ob-name" class="input" type="text" maxlength="30" placeholder="Ej. Leo, Sofía...">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="ob-birth">Fecha de nacimiento</label>' +
+            '<input id="ob-birth" class="input" type="date" required value="' + esc(defaultBirth) + '" max="' + esc(E.toLocalDateKey(Date.now())) + '">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="ob-wake">¿A qué hora despertó hoy? (opcional)</label>' +
+            '<input id="ob-wake" class="input" type="time" value="07:15">' +
+          '</div>' +
+          '<button type="submit" class="primary-cta">Empezar</button>' +
+        '</form>' +
+        '<button type="button" class="btn-block" data-action="open-bdb-import">📥 Importar historial desde Baby Daybook</button>' +
+        '<button type="button" class="btn-block" data-action="load-demo">Probar con datos de ejemplo (Leo, 7 meses)</button>' +
+      '</main>'
+    );
+  }
+
+  function renderHeader(state) {
+    var todayKey = E.toLocalDateKey(Date.now());
+    var ageText = E.formatAgeEs(state.profile.birthDate, Date.now());
+    var babyName = state.profile.name ? state.profile.name : 'Tu bebé';
+    var dateLabel = E.formatDateLabelEs(ui.selectedDayKey, todayKey);
+    var resolvedTheme = getResolvedTheme(state.settings.theme);
+    var themeIcon = resolvedTheme === 'dark' ? '🌙' : (resolvedTheme === 'oled' ? '🕯️' : '☀️');
+    var nextDisabled = ui.selectedDayKey >= todayKey ? ' disabled' : '';
+
+    return (
+      '<header class="top-header">' +
+        '<div class="baby-ident">' +
+          '<div class="baby-avatar" aria-hidden="true">🌙</div>' +
+          '<div class="baby-title">' +
+            '<div class="baby-name">' + esc(babyName) + '</div>' +
+            '<div class="baby-age">' + esc(ageText) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="header-controls">' +
+          (ui.tab === 'hoy'
+            ? '<div class="date-stepper">' +
+                '<button type="button" class="icon-btn" data-action="prev-day" aria-label="Día anterior">‹</button>' +
+                '<button type="button" class="date-pill-btn" data-action="go-today">' + esc(dateLabel) + '</button>' +
+                '<button type="button" class="icon-btn" data-action="next-day" aria-label="Día siguiente"' + nextDisabled + '>›</button>' +
+              '</div>'
+            : '') +
+          '<button type="button" class="theme-toggle-btn" data-action="toggle-theme" aria-label="Cambiar tema">' + themeIcon + '</button>' +
+        '</div>' +
+      '</header>'
+    );
+  }
+
+  function renderWakeBanner(schedule) {
+    if (!schedule.isToday || !schedule.wakeIsEstimated || schedule.mode !== 'awake') return '';
+    return (
+      '<section class="wake-banner">' +
+        '<div class="wake-banner-top">' +
+          '<span>☀️ ¿A qué hora despertó hoy?</span>' +
+          '<span class="panel-sub">Mejora la 1ª predicción</span>' +
+        '</div>' +
+        '<div class="wake-chips">' +
+          '<button type="button" class="chip-btn" data-action="quick-wake" data-offset="0">Ahora</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-wake" data-offset="-15">Hace 15m</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-wake" data-offset="-30">Hace 30m</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-wake-fixed" data-time="07:00">07:00</button>' +
+          '<button type="button" class="chip-btn" data-action="open-modal" data-type="wake">Otra hora</button>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderNoiseControls(state, isSleeping) {
+    if (!N) return '';
+    var nState = N.getState();
+    var showFull = isSleeping || nState.playing;
+    if (!showFull) return '';
+
+    var curType = nState.playing ? nState.type : (state.settings.noiseType || 'pink');
+    var curVol = Math.round((nState.playing ? nState.volume : (state.settings.noiseVolume || 0.45)) * 100);
+
+    return (
+      '<div class="noise-bar">' +
+        '<div class="noise-row">' +
+          '<span class="noise-title">' + (nState.playing ? '🔊 Sonido activo' : '🔈 Ruido blanco') + '</span>' +
+          '<button type="button" class="mini-btn ' + (nState.playing ? 'primary' : '') + '" data-action="noise-toggle">' +
+            (nState.playing ? '⏹ Pausar' : '▶ Reproducir') +
+          '</button>' +
+        '</div>' +
+        '<div class="noise-row">' +
+          '<div class="nap-count-pills">' +
+            '<button type="button" class="nap-pill ' + (curType === 'pink' ? 'is-active' : '') + '" data-action="noise-type" data-noise="pink">Rosa</button>' +
+            '<button type="button" class="nap-pill ' + (curType === 'brown' ? 'is-active' : '') + '" data-action="noise-type" data-noise="brown">Lluvia</button>' +
+            '<button type="button" class="nap-pill ' + (curType === 'shush' ? 'is-active' : '') + '" data-action="noise-type" data-noise="shush">Shhh</button>' +
+          '</div>' +
+          '<input type="range" class="noise-slider" id="noise-vol" min="10" max="100" value="' + curVol + '" aria-label="Volumen ruido blanco">' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderHeroCard(state, schedule) {
+    if (!schedule.isToday) return '';
+    var now = Date.now();
+    var mode = schedule.mode;
+    var active = state.activeSession;
+    var ringHtml = '';
+    var sweetHtml = '';
+    var primaryBtnHtml = '';
+    var secondaryHtml = '';
+    var isSleeping = mode === 'sleeping_nap' || mode === 'sleeping_night';
+
+    if (isSleeping) {
+      var isNight = mode === 'sleeping_night';
+      var secElapsed = Math.max(0, Math.floor((now - active.startMs) / 1000));
+      ringHtml = C.renderWakeRing({
+        progressPct: schedule.progressPct,
+        sweetSpotState: 'early',
+        isSleeping: true,
+        centerTop: isNight ? 'Sueño nocturno' : 'Siesta en curso',
+        centerMain: E.formatTimerHMS(secElapsed),
+        centerSub: 'Inicio ' + E.formatTime(active.startMs),
+        liveAttr: 'data-live="nap-elapsed"'
+      });
+
+      if (schedule.nextEvent) {
+        sweetHtml =
+          '<div class="sweetspot-panel">' +
+            '<div class="sweetspot-top">' +
+              '<span class="sweetspot-title">' + esc(schedule.nextEvent.label) + ': ' + E.formatTime(schedule.nextEvent.idealMs) + '</span>' +
+              '<span class="sweetspot-countdown" data-live="countdown">' + esc(E.formatCountdown(schedule.nextEvent.countdownMin)) + '</span>' +
+            '</div>' +
+            '<div class="sweetspot-window">' +
+              '<span>Duración estimada</span>' +
+              '<span>' + esc(E.formatDuration(schedule.currentWakeWindowMin)) + '</span>' +
+            '</div>' +
+          '</div>';
+      }
+
+      primaryBtnHtml =
+        '<button type="button" class="primary-cta is-stop" data-action="stop-active">' +
+          (isNight ? '☀️ Despertó por la mañana' : '☀️ Despertó · Terminar siesta') +
+        '</button>';
+
+      secondaryHtml =
+        '<div class="secondary-actions">' +
+          '<button type="button" class="ghost-btn" data-action="nudge-active" data-delta="-10">-10m inicio</button>' +
+          '<button type="button" class="ghost-btn" data-action="nudge-active" data-delta="-5">-5m inicio</button>' +
+          '<button type="button" class="ghost-btn" data-action="edit-active">Editar</button>' +
+          '<button type="button" class="ghost-btn danger" data-action="cancel-active">Cancelar</button>' +
+        '</div>';
+    } else if (mode === 'night_logged') {
+      ringHtml = C.renderWakeRing({
+        progressPct: 100,
+        sweetSpotState: 'sweetspot',
+        isSleeping: true,
+        centerTop: 'Buenas noches',
+        centerMain: '🌙',
+        centerSub: 'Día completado'
+      });
+      primaryBtnHtml =
+        '<button type="button" class="primary-cta" data-action="open-modal" data-type="nap">+ Registrar siesta</button>';
+    } else {
+      // Awake
+      var awakeMin = Math.max(0, (now - schedule.lastWakeMs) / E.MIN_MS);
+      ringHtml = C.renderWakeRing({
+        progressPct: schedule.progressPct,
+        sweetSpotState: schedule.sweetSpotState,
+        isSleeping: false,
+        centerTop: 'Despierto hace',
+        centerMain: E.formatDuration(awakeMin),
+        centerSub: 'Ventana ~' + E.formatDuration(schedule.currentWakeWindowMin),
+        liveAttr: 'data-live="awake-elapsed"'
+      });
+
+      var ev = schedule.nextEvent;
+      if (ev) {
+        var panelClass = 'sweetspot-panel state-' + schedule.sweetSpotState;
+        var statusTag = '';
+        if (schedule.sweetSpotState === 'sweetspot') statusTag = ' · SweetSpot ahora';
+        else if (schedule.sweetSpotState === 'overtired') statusTag = ' · Ventana superada';
+
+        var reasonText = '';
+        if (ev.adjustmentReason && ev.adjustmentMin) {
+          var sign = ev.adjustmentMin > 0 ? '+' : '';
+          reasonText = ev.adjustmentReason + ' (' + sign + ev.adjustmentMin + 'm)';
+        } else if (schedule.learned.confidence !== 'baseline') {
+          reasonText = 'Calibrado con tus últimos días';
+        } else {
+          reasonText = 'Referencia por edad (' + E.formatDuration(ev.wakeWindowMin) + ')';
+        }
+
+        var routineCue = '';
+        if (schedule.sweetSpotState === 'approaching') {
+          routineCue = '<div class="routine-cue">🕯️ Empieza la rutina ahora: pañal, saco y luz tenue</div>';
+        } else if (schedule.sweetSpotState === 'sweetspot') {
+          routineCue = '<div class="routine-cue">✨ Momento óptimo para acostar ahora</div>';
+        } else if (schedule.sweetSpotState === 'overtired') {
+          routineCue = '<div class="routine-cue">💛 Ventana superada: ambiente muy tranquilo y sin estímulos</div>';
+        }
+
+        sweetHtml =
+          '<div class="' + panelClass + '">' +
+            '<div class="sweetspot-top">' +
+              '<span class="sweetspot-title">' + esc(ev.label) + ': ' + E.formatTime(ev.idealMs) + esc(statusTag) + '</span>' +
+              '<span class="sweetspot-countdown" data-live="countdown">' + esc(E.formatCountdown(ev.countdownMin)) + '</span>' +
+            '</div>' +
+            '<div class="sweetspot-window">' +
+              '<span>SweetSpot: ' + E.formatTime(ev.windowStartMs) + ' – ' + E.formatTime(ev.windowEndMs) + '</span>' +
+              (ev.expectedDurMin ? '<span>~' + E.formatDuration(ev.expectedDurMin) + '</span>' : '') +
+            '</div>' +
+            '<div class="reason-pill">✨ ' + esc(reasonText) + '</div>' +
+            routineCue +
+          '</div>';
+      }
+
+      primaryBtnHtml =
+        '<button type="button" class="primary-cta" data-action="start-nap">💤 Iniciar siesta</button>';
+
+      var nPlaying = N && N.getState().playing;
+      secondaryHtml =
+        '<div class="secondary-actions">' +
+          '<button type="button" class="ghost-btn" data-action="open-modal" data-type="nap">+ Siesta pasada</button>' +
+          '<button type="button" class="ghost-btn" data-action="start-night">🌙 Acostar noche</button>' +
+          (!nPlaying ? '<button type="button" class="ghost-btn" data-action="noise-toggle">🔊 Ruido blanco</button>' : '') +
+        '</div>';
+    }
+
+    return (
+      '<section class="hero-card ' + (isSleeping ? 'is-sleeping' : '') + '">' +
+        ringHtml +
+        sweetHtml +
+        primaryBtnHtml +
+        secondaryHtml +
+        renderNoiseControls(state, isSleeping) +
+      '</section>'
+    );
+  }
+
+  function renderNapCountSelector(state, schedule) {
+    var autoLabel = 'Auto (' + schedule.recommendedNaps + ')';
+    var buttons = '<button type="button" class="nap-pill ' + (schedule.isAutoNapCount ? 'is-active' : '') + '" data-action="set-day-naps" data-naps="auto">' + esc(autoLabel) + '</button>';
+    for (var n = 1; n <= 5; n++) {
+      var active = !schedule.isAutoNapCount && schedule.targetNaps === n;
+      buttons += '<button type="button" class="nap-pill ' + (active ? 'is-active' : '') + '" data-action="set-day-naps" data-naps="' + n + '">' + n + '</button>';
+    }
+    var viewMode = (state.settings && state.settings.timelineView) || 'scale';
+    return (
+      '<div class="section-bar">' +
+        '<span class="section-title">Plan del día</span>' +
+        '<div class="nap-count-pills" role="group" aria-label="Número de siestas">' + buttons + '</div>' +
+      '</div>' +
+      '<div class="section-bar">' +
+        '<span class="panel-sub">Vista del día</span>' +
+        '<div class="nap-count-pills" role="group" aria-label="Modo de vista">' +
+          '<button type="button" class="nap-pill ' + (viewMode === 'scale' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="scale">Escala</button>' +
+          '<button type="button" class="nap-pill ' + (viewMode === 'list' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="list">Lista</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderDaySummaryFooter(schedule) {
+    return (
+      '<div class="day-summary-card">' +
+        '<div class="summary-metric">' +
+          '<span class="summary-val">' + schedule.totals.completedNaps + ' / ' + schedule.targetNaps + '</span>' +
+          '<span class="summary-lbl">Siestas hechas</span>' +
+        '</div>' +
+        '<div class="summary-metric">' +
+          '<span class="summary-val">' + E.formatDuration(schedule.totals.completedNapMin) + '</span>' +
+          '<span class="summary-lbl">Sueño diurno</span>' +
+        '</div>' +
+        '<div class="summary-metric">' +
+          '<span class="summary-val">~' + E.formatDuration(schedule.totals.predictedTotalNapMin) + '</span>' +
+          '<span class="summary-lbl">Total previsto</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderTimeline(schedule) {
+    var html = '<div class="timeline-list">';
+    var items = schedule.timeline;
+
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (item.kind === 'wake') {
+        var wakeAction = item.entry ? ('data-action="edit-entry" data-id="' + esc(item.entry.id) + '"') : 'data-action="open-modal" data-type="wake"';
+        html +=
+          '<div class="tl-item">' +
+            '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot wake"></div><div class="tl-line tl-line-bottom"></div></div>' +
+            '<button type="button" class="tl-card" ' + wakeAction + '>' +
+              '<div class="tl-card-row">' +
+                '<span class="tl-title">☀️ Despertar de mañana</span>' +
+                '<span class="tl-time">' + E.formatTime(item.timeMs) + '</span>' +
+              '</div>' +
+              '<div class="tl-meta">' +
+                '<span>' + (item.isEstimated ? 'Hora estimada · Toca para ajustar' : (item.source === 'night_end' ? 'Desde fin de sueño nocturno' : 'Registrado')) + '</span>' +
+              '</div>' +
+            '</button>' +
+          '</div>';
+      } else if (item.kind === 'nap') {
+        if (item.status === 'completed') {
+          var tags = '';
+          if (item.entry.place) tags += '<span class="tag">' + esc(item.entry.place) + '</span>';
+          if (item.entry.quality) {
+            var qCls = item.entry.quality === 'Tranquila' ? 'mint' : (item.entry.quality === 'Corta' ? 'amber' : 'accent');
+            tags += '<span class="tag ' + qCls + '">' + esc(item.entry.quality) + '</span>';
+          }
+          if (item.entry.note) tags += '<span class="tag">' + esc(item.entry.note) + '</span>';
+
+          html +=
+            '<div class="tl-item">' +
+              '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot completed"></div><div class="tl-line tl-line-bottom"></div></div>' +
+              '<button type="button" class="tl-card" data-action="edit-entry" data-id="' + esc(item.entry.id) + '">' +
+                '<div class="tl-card-row">' +
+                  '<span class="tl-title">💤 Siesta ' + item.index + '</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + ' – ' + E.formatTime(item.endMs) + '</span>' +
+                '</div>' +
+                '<div class="tl-meta">' +
+                  '<span>Duración: <strong>' + E.formatDuration(item.durationMin) + '</strong></span>' +
+                  '<span>Vigilia previa: ' + E.formatDuration(item.priorWakeMin) + '</span>' +
+                '</div>' +
+                (tags ? '<div class="tl-tags">' + tags + '</div>' : '') +
+              '</button>' +
+            '</div>';
+        } else if (item.status === 'active') {
+          html +=
+            '<div class="tl-item">' +
+              '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot active"></div><div class="tl-line tl-line-bottom"></div></div>' +
+              '<button type="button" class="tl-card is-active" data-action="edit-active">' +
+                '<div class="tl-card-row">' +
+                  '<span class="tl-title">💤 Siesta ' + item.index + ' (en curso)</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + ' – ~' + E.formatTime(item.projectedEndMs) + '</span>' +
+                '</div>' +
+                '<div class="tl-meta">' +
+                  '<span>Fin estimado en ' + E.formatTime(item.projectedEndMs) + '</span>' +
+                  '<span>Vigilia previa: ' + E.formatDuration(item.priorWakeMin) + '</span>' +
+                '</div>' +
+              '</button>' +
+            '</div>';
+        } else {
+          // Predicted nap ghost card
+          var predLabel = item.isBridgeNap ? ('⚡ Microsiesta puente (' + item.index + ')') : ('✨ Siesta ' + item.index + ' estimada');
+          var adjNote = item.adjustmentReason ? (' · ' + item.adjustmentReason + ' (' + (item.adjustmentMin > 0 ? '+' : '') + item.adjustmentMin + 'm)') : '';
+          html +=
+            '<div class="tl-item">' +
+              '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot predicted"></div><div class="tl-line tl-line-bottom"></div></div>' +
+              '<div class="tl-card is-predicted">' +
+                '<div class="tl-card-row">' +
+                  '<span class="tl-title">' + esc(predLabel) + '</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + '</span>' +
+                '</div>' +
+                '<div class="tl-meta">' +
+                  '<span>SweetSpot: ' + E.formatTime(item.windowStartMs) + ' – ' + E.formatTime(item.windowEndMs) + '</span>' +
+                  '<span>~' + E.formatDuration(item.expectedDurMin) + '</span>' +
+                '</div>' +
+                '<div class="tl-meta"><span>Ventana ' + E.formatDuration(item.wakeWindowMin) + esc(adjNote) + '</span></div>' +
+                '<div class="tl-quick-actions">' +
+                  (schedule.isToday ? '<button type="button" class="mini-btn primary" data-action="start-nap">Iniciar ahora</button>' : '') +
+                  '<button type="button" class="mini-btn" data-action="open-modal-prefill" data-type="nap" data-start="' + item.startMs + '" data-end="' + item.endMs + '">Registrar hora</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+      } else if (item.kind === 'bedtime') {
+        if (item.status === 'completed') {
+          html +=
+            '<div class="tl-item">' +
+              '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot bedtime"></div><div class="tl-line tl-line-bottom"></div></div>' +
+              '<button type="button" class="tl-card" data-action="edit-entry" data-id="' + esc(item.entry.id) + '">' +
+                '<div class="tl-card-row">' +
+                  '<span class="tl-title">🌙 Dormir noche</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + (item.endMs ? ' – ' + E.formatTime(item.endMs) : '') + '</span>' +
+                '</div>' +
+                '<div class="tl-meta"><span>Última vigilia: ' + E.formatDuration(item.priorWakeMin) + '</span></div>' +
+              '</button>' +
+            '</div>';
+        } else if (item.status === 'active') {
+          html +=
+            '<div class="tl-item">' +
+              '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot bedtime"></div><div class="tl-line tl-line-bottom"></div></div>' +
+              '<button type="button" class="tl-card is-active" data-action="edit-active">' +
+                '<div class="tl-card-row">' +
+                  '<span class="tl-title">🌙 Sueño nocturno (en curso)</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + '</span>' +
+                '</div>' +
+                '<div class="tl-meta"><span>Última vigilia: ' + E.formatDuration(item.priorWakeMin) + '</span></div>' +
+              '</button>' +
+            '</div>';
+        } else {
+          html +=
+            '<div class="tl-item">' +
+              '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot predicted"></div><div class="tl-line tl-line-bottom"></div></div>' +
+              '<div class="tl-card is-predicted">' +
+                '<div class="tl-card-row">' +
+                  '<span class="tl-title">🌙 Hora de dormir estimada</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + '</span>' +
+                '</div>' +
+                '<div class="tl-meta">' +
+                  '<span>Ventana: ' + E.formatTime(item.windowStartMs) + ' – ' + E.formatTime(item.windowEndMs) + '</span>' +
+                  '<span>Última vigilia ~' + E.formatDuration(item.wakeWindowMin) + '</span>' +
+                '</div>' +
+                '<div class="tl-quick-actions">' +
+                  '<button type="button" class="mini-btn" data-action="open-modal-prefill" data-type="night" data-start="' + item.startMs + '">Registrar acostar</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+      }
+    }
+
+    html += '</div>';
+    html += renderDaySummaryFooter(schedule);
+    return html;
+  }
+
+  function renderRecentNapFeedback(schedule) {
+    if (!schedule.isToday || !ui.recentNapFeedback) return '';
+    var fb = ui.recentNapFeedback;
+    return (
+      '<section class="nap-feedback-banner">' +
+        '<div class="wake-banner-top">' +
+          '<span>💤 Siesta guardada (' + E.formatDuration(fb.durMin) + ') · ¿Cómo durmió?</span>' +
+          '<button type="button" class="icon-btn" style="width:26px;height:26px;font-size:13px" data-action="dismiss-nap-feedback" aria-label="Cerrar">✕</button>' +
+        '</div>' +
+        '<div class="wake-chips">' +
+          '<button type="button" class="chip-btn" data-action="rate-recent-nap" data-quality="Tranquila">😌 Tranquila</button>' +
+          '<button type="button" class="chip-btn" data-action="rate-recent-nap" data-quality="Corta">⚡ Corta</button>' +
+          '<button type="button" class="chip-btn" data-action="rate-recent-nap" data-quality="Inquieta">😣 Inquieta</button>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderHoyTab(state) {
+    currentSchedule = E.predictDaySchedule(ui.selectedDayKey, state, Date.now());
+    var viewMode = (state.settings && state.settings.timelineView) || 'scale';
+    var debtHtml = currentSchedule.sleepDebtAlert
+      ? '<div class="debt-alert-banner">⚡ Deuda de sueño hoy (-' + currentSchedule.sleepDebtAlert.deficitMin + 'm): ventanas ajustadas para evitar sobrecansancio.</div>'
+      : '';
+    var bodyTimeline = viewMode === 'list'
+      ? renderTimeline(currentSchedule)
+      : (C.renderProportionalDay(currentSchedule, Date.now()) + renderDaySummaryFooter(currentSchedule));
+
+    return (
+      renderWakeBanner(currentSchedule) +
+      renderRecentNapFeedback(currentSchedule) +
+      renderHeroCard(state, currentSchedule) +
+      debtHtml +
+      renderNapCountSelector(state, currentSchedule) +
+      bodyTimeline
+    );
+  }
+
+  function renderResumenTab(state) {
+    var stats = E.computeStats(state.entries, ui.statsDays, Date.now());
+    var learned = E.learnFromHistory(state.entries, state.profile.birthDate, Date.now(), state.profile.targetNaps, state.profile.sleepNeedOffsetMin);
+    var transition = E.detectNapTransition(state.entries, state.profile.birthDate, Date.now(), state.profile.targetBedtime);
+    var baseWW = learned.baseline.wakeWindows;
+    var adWW = learned.wakeWindows;
+
+    var confLabel = 'Base por edad';
+    if (learned.confidence === 'high') confLabel = 'Alta (' + learned.sampleCount + ' tramos)';
+    else if (learned.confidence === 'medium') confLabel = 'Media (' + learned.sampleCount + ' tramos)';
+    else if (learned.sampleCount > 0) confLabel = 'Inicial (' + learned.sampleCount + ' tramos)';
+
+    var wwRowsHtml = '';
+    for (var i = 0; i < adWW.length; i++) {
+      var lbl = i === 0 ? '1ª ventana (mañana)' : (i === adWW.length - 1 ? 'Última ventana (noche)' : 'Ventana ' + (i + 1));
+      wwRowsHtml +=
+        '<div class="ww-row">' +
+          '<span>' + esc(lbl) + '</span>' +
+          '<span class="tabular"><strong>' + E.formatDuration(adWW[i]) + '</strong> <span class="panel-sub">(ref. ' + E.formatDuration(baseWW[Math.min(i, baseWW.length - 1)]) + ')</span></span>' +
+        '</div>';
+    }
+
+    var transitionHtml = '';
+    if (transition.status === 'transition') {
+      var reasonsLis = transition.reasons.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('');
+      transitionHtml =
+        '<section class="transition-card">' +
+          '<div class="panel-head">' +
+            '<span class="panel-title">🔄 Posible transición de ' + transition.fromNaps + ' → ' + transition.toNaps + ' siestas</span>' +
+          '</div>' +
+          '<ul class="transition-reasons">' + reasonsLis + '</ul>' +
+          '<button type="button" class="mini-btn primary" style="align-self:flex-start" data-action="try-transition-naps" data-naps="' + transition.toNaps + '">Probar plan de ' + transition.toNaps + ' siestas hoy</button>' +
+        '</section>';
+    }
+
+    return (
+      '<div class="section-bar">' +
+        '<span class="section-title">Patrones de sueño</span>' +
+        '<div class="nap-count-pills">' +
+          '<button type="button" class="nap-pill ' + (ui.statsDays === 7 ? 'is-active' : '') + '" data-action="set-stats-days" data-days="7">7 días</button>' +
+          '<button type="button" class="nap-pill ' + (ui.statsDays === 14 ? 'is-active' : '') + '" data-action="set-stats-days" data-days="14">14 días</button>' +
+        '</div>' +
+      '</div>' +
+      transitionHtml +
+      '<div class="kpi-grid">' +
+        '<div class="kpi-card"><span class="kpi-val">' + (stats.avgNapsPerDay || '—') + '</span><span class="kpi-lbl">Siestas / día</span></div>' +
+        '<div class="kpi-card"><span class="kpi-val">' + (stats.avgTotalNapMin ? E.formatDuration(stats.avgTotalNapMin) : '—') + '</span><span class="kpi-lbl">Diurno / día</span></div>' +
+        '<div class="kpi-card"><span class="kpi-val">' + (stats.avgSingleNapMin ? E.formatDuration(stats.avgSingleNapMin) : '—') + '</span><span class="kpi-lbl">Siesta media</span></div>' +
+      '</div>' +
+      '<section class="card-panel">' +
+        '<div class="panel-head">' +
+          '<span class="panel-title">Ritmo diario</span>' +
+          '<span class="panel-sub">Toca un día para abrirlo</span>' +
+        '</div>' +
+        C.renderRhythmTimeline(stats.dayRows) +
+      '</section>' +
+      '<section class="card-panel">' +
+        '<div class="panel-head">' +
+          '<span class="panel-title">Horas de siesta por día</span>' +
+          '<span class="panel-sub">Toca una barra para ver ese día</span>' +
+        '</div>' +
+        C.renderDailyTotalsChart(stats.dayRows) +
+      '</section>' +
+      '<section class="card-panel">' +
+        '<div class="panel-head">' +
+          '<span class="panel-title">Ventanas aprendidas</span>' +
+          '<span class="panel-sub">' + esc(confLabel) + '</span>' +
+        '</div>' +
+        '<div class="panel-sub">Prioriza ventanas que acaban en siestas tranquilas o ≥50m frente a cortas/inquietas.' +
+          ((learned.observedStats.goodNapCount + learned.observedStats.roughNapCount > 0)
+            ? (' (' + learned.observedStats.goodNapCount + ' buenas · ' + learned.observedStats.roughNapCount + ' cortas/inquietas)')
+            : '') +
+        '</div>' +
+        '<div class="ww-compare-list">' + wwRowsHtml + '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderAjustesTab(state) {
+    var p = state.profile;
+    var s = state.settings;
+    var sy = state.sync || {};
+    var notifSupported = typeof global.Notification !== 'undefined';
+    var sleepOffset = Number(p.sleepNeedOffsetMin) || 0;
+    var syncStatus = Y ? Y.getStatus() : { state: 'idle', message: '' };
+    var syncBadgeCls = sy.enabled ? (syncStatus.state === 'error' ? 'error' : 'ok') : '';
+    var syncBadgeText = sy.enabled
+      ? (syncStatus.state === 'error' ? syncStatus.message : (sy.lastSyncMs ? 'Última sync: ' + E.formatTime(sy.lastSyncMs) : 'Activada'))
+      : 'Solo local';
+
+    var needOpts = [
+      { v: -20, l: '-20m' },
+      { v: -10, l: '-10m' },
+      { v: 0, l: 'Estándar' },
+      { v: 10, l: '+10m' },
+      { v: 20, l: '+20m' }
+    ];
+    var needPills = needOpts.map(function (o) {
+      return '<button type="button" class="nap-pill ' + (sleepOffset === o.v ? 'is-active' : '') + '" data-action="set-sleep-need" data-offset="' + o.v + '">' + o.l + '</button>';
+    }).join('');
+
+    return (
+      '<form id="settings-form" class="card-panel form-stack">' +
+        '<div class="panel-title">Perfil del bebé</div>' +
+        '<div class="field">' +
+          '<label for="set-name">Nombre</label>' +
+          '<input id="set-name" class="input" type="text" maxlength="30" value="' + esc(p.name) + '" placeholder="Nombre del bebé">' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="set-birth">Fecha de nacimiento</label>' +
+          '<input id="set-birth" class="input" type="date" required value="' + esc(p.birthDate) + '">' +
+        '</div>' +
+        '<div class="row-2">' +
+          '<div class="field">' +
+            '<label for="set-wake">Despertar habitual</label>' +
+            '<input id="set-wake" class="input" type="time" value="' + esc(p.defaultWakeTime) + '">' +
+          '</div>' +
+          '<div class="field">' +
+            '<label for="set-bed">Hora objetivo dormir</label>' +
+            '<input id="set-bed" class="input" type="time" value="' + esc(p.targetBedtime) + '">' +
+          '</div>' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="set-naps">Siestas objetivo por defecto</label>' +
+          '<select id="set-naps" class="input">' +
+            '<option value="auto"' + (p.targetNaps === null ? ' selected' : '') + '>Automático según edad</option>' +
+            '<option value="1"' + (p.targetNaps === 1 ? ' selected' : '') + '>1 siesta</option>' +
+            '<option value="2"' + (p.targetNaps === 2 ? ' selected' : '') + '>2 siestas</option>' +
+            '<option value="3"' + (p.targetNaps === 3 ? ' selected' : '') + '>3 siestas</option>' +
+            '<option value="4"' + (p.targetNaps === 4 ? ' selected' : '') + '>4 siestas</option>' +
+            '<option value="5"' + (p.targetNaps === 5 ? ' selected' : '') + '>5 siestas</option>' +
+          '</select>' +
+        '</div>' +
+        '<div class="field">' +
+          '<label>Calibración rápida de vigilia (desde el día 1)</label>' +
+          '<div class="nap-count-pills" style="align-self:flex-start">' + needPills + '</div>' +
+        '</div>' +
+        '<button type="submit" class="btn-block primary">Guardar cambios</button>' +
+      '</form>' +
+      '<section class="card-panel form-stack">' +
+        '<div class="panel-title">Apariencia y habitación oscura</div>' +
+        '<div class="nap-count-pills" style="align-self:flex-start;flex-wrap:wrap">' +
+          '<button type="button" class="nap-pill ' + (s.theme === 'auto' ? 'is-active' : '') + '" data-action="set-theme" data-theme="auto">Automático</button>' +
+          '<button type="button" class="nap-pill ' + (s.theme === 'dark' ? 'is-active' : '') + '" data-action="set-theme" data-theme="dark">Noche</button>' +
+          '<button type="button" class="nap-pill ' + (s.theme === 'oled' ? 'is-active' : '') + '" data-action="set-theme" data-theme="oled">Cuna OLED</button>' +
+          '<button type="button" class="nap-pill ' + (s.theme === 'light' ? 'is-active' : '') + '" data-action="set-theme" data-theme="light">Día</button>' +
+        '</div>' +
+        '<button type="button" class="btn-block" data-action="toggle-noise-autostop">' +
+          (s.noiseAutoStop ? '🔈 Parar ruido blanco al terminar siesta: Sí' : '🔈 Parar ruido blanco al terminar siesta: No') +
+        '</button>' +
+        (notifSupported
+          ? '<button type="button" class="btn-block" data-action="toggle-reminders">' +
+              (s.remindersEnabled ? '🔔 Avisos SweetSpot activados (toca para desactivar)' : '🔕 Activar aviso 15m antes de la siesta (con la web abierta)') +
+            '</button>'
+          : '<div class="panel-sub">Este navegador no soporta notificaciones web en primer plano.</div>') +
+      '</section>' +
+      '<section class="card-panel form-stack">' +
+        '<div class="panel-head">' +
+          '<span class="panel-title">Sincronización en pareja (2 móviles)</span>' +
+          '<span class="sync-badge ' + syncBadgeCls + '">' + esc(syncBadgeText) + '</span>' +
+        '</div>' +
+        '<button type="button" class="btn-block" data-action="share-snapshot">📤 Compartir estado actual (enlace / WhatsApp)</button>' +
+        '<div class="panel-sub">Opcional: conecta una tabla gratuita de Supabase para sincronizar en tiempo real entre mamá y papá.</div>' +
+        '<div class="field">' +
+          '<label for="sync-url">Supabase Project URL</label>' +
+          '<input id="sync-url" class="input" type="url" value="' + esc(sy.supabaseUrl || '') + '" placeholder="https://xyz.supabase.co">' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="sync-key">Supabase Anon Key</label>' +
+          '<input id="sync-key" class="input" type="password" value="' + esc(sy.supabaseKey || '') + '" placeholder="eyJhbGci...">' +
+        '</div>' +
+        '<div class="field">' +
+          '<label for="sync-code">Código de familia</label>' +
+          '<div class="row-2">' +
+            '<input id="sync-code" class="input" type="text" maxlength="24" value="' + esc(sy.familyCode || '') + '" placeholder="LUNA-482">' +
+            '<button type="button" class="btn-block" data-action="gen-family-code">🎲 Generar</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="row-2">' +
+          '<button type="button" class="btn-block primary" data-action="save-sync">Guardar y sincronizar</button>' +
+          '<button type="button" class="btn-block" data-action="copy-pair-link">🔗 Enlace pareja</button>' +
+        '</div>' +
+        '<button type="button" class="btn-block" data-action="toggle-sql">' + (ui.showSql ? 'Ocultar SQL de tabla' : '📋 Ver SQL para crear la tabla en Supabase') + '</button>' +
+        (ui.showSql && Y
+          ? '<pre style="font-size:11px;overflow-x:auto;background:var(--bg-soft);padding:10px;border-radius:12px;margin:0">' + esc(Y.getSetupSQL()) + '</pre>' +
+            '<button type="button" class="btn-block" data-action="copy-sync-sql">Copiar SQL</button>'
+          : '') +
+        (sy.enabled ? '<button type="button" class="btn-block danger" data-action="disable-sync">Desactivar sincronización</button>' : '') +
+      '</section>' +
+      '<section class="card-panel form-stack">' +
+        '<div class="panel-title">Datos y copia de seguridad</div>' +
+        '<button type="button" class="btn-block primary" data-action="open-bdb-import">📥 Importar desde Baby Daybook</button>' +
+        '<button type="button" class="btn-block" data-action="export-json">⬇️ Exportar historial (JSON)</button>' +
+        '<label class="btn-block" style="cursor:pointer">⬆️ Importar historial (JSON)<input type="file" id="import-file" accept=".json,application/json" class="hidden"></label>' +
+        '<button type="button" class="btn-block" data-action="load-demo">✨ Cargar datos de ejemplo (Leo, 7 meses)</button>' +
+        (ui.confirmReset
+          ? '<div class="row-2">' +
+              '<button type="button" class="btn-block danger" data-action="confirm-reset">Sí, borrar todo</button>' +
+              '<button type="button" class="btn-block" data-action="cancel-reset">Cancelar</button>' +
+            '</div>'
+          : '<button type="button" class="btn-block danger" data-action="ask-reset">🗑️ Borrar todos los datos</button>') +
+      '</section>'
+    );
+  }
+
+  function buildBdbPreviewParts(state, m) {
+    var parsed = null;
+    var dbParseError = m.dbError || '';
+
+    if (m.dbBuffer && I && typeof I.parseBabyDaybookSQLite === 'function') {
+      try {
+        parsed = I.parseBabyDaybookSQLite(m.dbBuffer, {
+          daysBack: m.daysBack,
+          nowMs: Date.now(),
+          existingEntries: state.entries || [],
+          forcedTypeFilter: m.forcedTypeFilter
+        });
+      } catch (err) {
+        dbParseError = err && err.message ? err.message : 'No se pudo leer el archivo .db';
+      }
+    } else if (I) {
+      parsed = I.parseBabyDaybook(m.rawText || '', {
+        daysBack: m.daysBack,
+        nowMs: Date.now(),
+        existingEntries: state.entries || []
+      });
+    }
+
+    var previewHtml = '';
+    if (dbParseError) {
+      previewHtml = '<div class="overlap-warn">⚠️ ' + esc(dbParseError) + '</div>';
+    } else if (m.dbBuffer || (m.rawText && m.rawText.trim())) {
+      if (parsed && parsed.entries.length > 0) {
+        var listItems = parsed.preview.map(function (e) {
+          var durM = Math.round((e.endMs - e.startMs) / E.MIN_MS);
+          var dk = E.toLocalDateKey(e.startMs);
+          var lbl = E.formatDateLabelEs(dk, E.toLocalDateKey(Date.now()));
+          var ico = e.type === 'night' ? '🌙 Noche' : '💤 Siesta';
+          return (
+            '<div class="bdb-preview-row">' +
+              '<span>' + esc(lbl) + ' · ' + ico + '</span>' +
+              '<span class="tabular">' + E.formatTime(e.startMs) + '–' + E.formatTime(e.endMs) + ' (' + E.formatDuration(durM) + ')</span>' +
+            '</div>'
+          );
+        }).join('');
+
+        var srcLabel = parsed.format + (m.fileName ? (' · ' + m.fileName) : '') + (parsed.dbMeta && parsed.dbMeta.tableName ? (' (tabla ' + parsed.dbMeta.tableName + ')') : '');
+        previewHtml =
+          '<div class="bdb-summary-box">' +
+            '<div class="bdb-summary-head">' +
+              '<strong>' + esc(srcLabel) + '</strong>' +
+              '<span class="sync-badge ok">' + parsed.newCount + ' nuevos</span>' +
+            '</div>' +
+            '<div class="panel-sub">' +
+              parsed.napCount + ' siestas · ' + parsed.nightCount + ' noches · ' + parsed.daysCount + ' días' +
+              (parsed.ignoredNonSleep ? ' · ' + parsed.ignoredNonSleep + ' no-sueño ignorados' : '') +
+              (parsed.duplicateCount ? ' · ' + parsed.duplicateCount + ' duplicados' : '') +
+            '</div>' +
+            '<div class="bdb-preview-list">' + listItems + '</div>' +
+          '</div>';
+      } else if (parsed && parsed.dbMeta && parsed.dbMeta.distinctTypes && parsed.dbMeta.distinctTypes.length > 0) {
+        var typePills = parsed.dbMeta.distinctTypes.slice(0, 8).map(function (dt) {
+          var isSel = m.forcedTypeFilter !== null && m.forcedTypeFilter !== undefined && String(m.forcedTypeFilter) === String(dt.value);
+          return (
+            '<button type="button" class="chip-btn ' + (isSel ? 'is-active' : '') + '" data-action="bdb-type-filter" data-type-val="' + esc(dt.value) + '">' +
+              'Tipo "' + esc(dt.value) + '" (' + dt.count + ' · ~' + E.formatDuration(dt.avgDurMin) + ')' +
+            '</button>'
+          );
+        }).join('');
+        previewHtml =
+          '<div class="bdb-summary-box">' +
+            '<div class="bdb-summary-head"><strong>Selecciona qué tipo corresponde a Sueño/Siestas</strong></div>' +
+            '<div class="panel-sub">En la tabla <code>' + esc(parsed.dbMeta.tableName || '') + '</code> hay códigos internos. Elige el que tenga duración media de siesta:</div>' +
+            '<div class="wake-chips">' + typePills + '</div>' +
+          '</div>';
+      } else {
+        previewHtml =
+          '<div class="overlap-warn">No se han detectado registros de sueño en ese rango' +
+          (parsed && parsed.ignoredOutOfRange ? ' (' + parsed.ignoredOutOfRange + ' registros anteriores fuera del filtro).' : '. Prueba a cambiar el filtro o revisar el archivo.') +
+          '</div>';
+      }
+    }
+
+    var canImport = Boolean(parsed && parsed.newCount > 0 && !dbParseError);
+    return { parsed: parsed, previewHtml: previewHtml, canImport: canImport };
+  }
+
+  function renderBdbImportModal(state) {
+    var m = ui.modal;
+    var daysBack = m.daysBack;
+    var parts = buildBdbPreviewParts(state, m);
+    var needsBirth = !state.profile.birthDate;
+    var detectedBirth = parts.parsed && parts.parsed.dbMeta && parts.parsed.dbMeta.babyInfo && parts.parsed.dbMeta.babyInfo.birthDate;
+    var defaultBirth = m.birthDate || detectedBirth || E.addDaysToKey(E.toLocalDateKey(Date.now()), -180);
+
+    return (
+      '<div class="modal-backdrop" data-action="close-modal-backdrop">' +
+        '<div class="modal-sheet" role="dialog" aria-modal="true" aria-label="Importar desde Baby Daybook">' +
+          '<div class="sheet-handle"></div>' +
+          '<div class="sheet-header">' +
+            '<h2 class="sheet-title">📥 Importar de Baby Daybook</h2>' +
+            '<button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">✕</button>' +
+          '</div>' +
+          '<div class="panel-sub">Sube directamente la copia <strong>.db</strong> de Baby Daybook (o CSV / texto / JSON). Se procesa 100 % en tu dispositivo y solo importa el sueño.</div>' +
+          '<div class="nap-count-pills" style="align-self:flex-start">' +
+            '<button type="button" class="nap-pill ' + (daysBack === 30 ? 'is-active' : '') + '" data-action="bdb-range" data-days="30">Últimos 30 días</button>' +
+            '<button type="button" class="nap-pill ' + (daysBack === 14 ? 'is-active' : '') + '" data-action="bdb-range" data-days="14">14 días</button>' +
+            '<button type="button" class="nap-pill ' + (daysBack === null ? 'is-active' : '') + '" data-action="bdb-range" data-days="all">Todo</button>' +
+          '</div>' +
+          '<label class="btn-block primary" style="cursor:pointer">📁 Elegir archivo (.db, .csv, .txt, .json)<input type="file" id="bdb-file" accept=".db,.sqlite,.sqlite3,.csv,.tsv,.txt,.json" class="hidden"></label>' +
+          '<div class="field">' +
+            '<label for="bdb-text">O pega aquí filas CSV o texto copiado</label>' +
+            '<textarea id="bdb-text" class="input bdb-textarea" rows="3" placeholder="Ej.\nType,Start,End\nSleep,12/12/2026 09:15,12/12/2026 10:30">' + esc(m.rawText || '') + '</textarea>' +
+          '</div>' +
+          (needsBirth
+            ? '<div class="field"><label for="bdb-birth">Fecha de nacimiento del bebé</label><input id="bdb-birth" class="input" type="date" value="' + esc(defaultBirth) + '"></div>'
+            : '') +
+          '<div id="bdb-preview-area">' + parts.previewHtml + '</div>' +
+          '<button type="button" id="bdb-submit-btn" class="primary-cta" data-action="bdb-confirm"' + (parts.canImport ? '' : ' disabled style="opacity:0.45;cursor:default"') + '>' +
+            (parts.canImport ? ('Importar ' + parts.parsed.newCount + ' registros') : 'Importar registros') +
+          '</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderModal(state) {
+    var m = ui.modal;
+    if (!m) return '';
+    if (m.mode === 'import-bdb') return renderBdbImportModal(state);
+    var isWake = m.type === 'wake';
+    var isActiveEdit = m.mode === 'edit-active';
+    var showEnd = !isWake && !isActiveEdit;
+
+    var startMs = E.timeStringToMs(m.startDate, m.startTime);
+    var endMs = showEnd ? E.timeStringToMs(m.endDate, m.endTime) : null;
+    if (showEnd && endMs <= startMs) {
+      endMs += E.DAY_MS;
+    }
+
+    var durBadge = '';
+    var overlapHtml = '';
+    if (showEnd) {
+      var durMin = Math.round((endMs - startMs) / E.MIN_MS);
+      durBadge = '<div class="duration-badge">Duración: ' + E.formatDuration(durMin) + '</div>';
+      var overlaps = S.findOverlaps(startMs, endMs, m.entryId || null);
+      if (overlaps.length > 0) {
+        overlapHtml = '<div class="overlap-warn">⚠️ Se solapa con otro registro (' + E.formatTime(overlaps[0].startMs) + '). Puedes corregirlo antes de guardar.</div>';
+      }
+    }
+
+    var title = 'Registrar siesta';
+    if (m.mode === 'edit') title = m.type === 'wake' ? 'Editar despertar' : (m.type === 'night' ? 'Editar sueño nocturno' : 'Editar siesta');
+    else if (isActiveEdit) title = 'Editar inicio en curso';
+    else if (m.type === 'wake') title = 'Hora de despertar';
+    else if (m.type === 'night') title = 'Sueño nocturno';
+
+    var places = ['Cuna', 'Brazos', 'Carrito', 'Coche'];
+    var qualities = ['Tranquila', 'Corta', 'Inquieta'];
+
+    var placeChips = '';
+    for (var p = 0; p < places.length; p++) {
+      placeChips += '<button type="button" class="chip-btn ' + (m.place === places[p] ? 'is-active' : '') + '" data-action="modal-chip" data-field="place" data-val="' + places[p] + '">' + places[p] + '</button>';
+    }
+    var qualChips = '';
+    for (var q = 0; q < qualities.length; q++) {
+      qualChips += '<button type="button" class="chip-btn ' + (m.quality === qualities[q] ? 'is-active' : '') + '" data-action="modal-chip" data-field="quality" data-val="' + qualities[q] + '">' + qualities[q] + '</button>';
+    }
+
+    return (
+      '<div class="modal-backdrop" data-action="close-modal-backdrop">' +
+        '<div class="modal-sheet" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+          '<div class="sheet-handle"></div>' +
+          '<div class="sheet-header">' +
+            '<h2 class="sheet-title">' + esc(title) + '</h2>' +
+            '<button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">✕</button>' +
+          '</div>' +
+          '<div class="field">' +
+            '<label>' + (isWake ? 'Fecha y hora de despertar' : 'Inicio') + '</label>' +
+            '<div class="row-2">' +
+              '<input type="date" id="m-start-date" class="input" value="' + esc(m.startDate) + '">' +
+              '<input type="time" id="m-start-time" class="input" value="' + esc(m.startTime) + '">' +
+            '</div>' +
+            '<div class="nudge-row">' +
+              '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="start" data-delta="-15">-15m</button>' +
+              '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="start" data-delta="-5">-5m</button>' +
+              '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="start" data-delta="5">+5m</button>' +
+              '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="start" data-delta="15">+15m</button>' +
+              '<button type="button" class="nudge-btn" data-action="modal-now" data-target="start">Ahora</button>' +
+            '</div>' +
+          '</div>' +
+          (showEnd
+            ? '<div class="field">' +
+                '<label>Fin (despertar)</label>' +
+                '<div class="row-2">' +
+                  '<input type="date" id="m-end-date" class="input" value="' + esc(m.endDate) + '">' +
+                  '<input type="time" id="m-end-time" class="input" value="' + esc(m.endTime) + '">' +
+                '</div>' +
+                '<div class="nudge-row">' +
+                  '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="end" data-delta="-15">-15m</button>' +
+                  '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="end" data-delta="-5">-5m</button>' +
+                  '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="end" data-delta="5">+5m</button>' +
+                  '<button type="button" class="nudge-btn" data-action="modal-nudge" data-target="end" data-delta="15">+15m</button>' +
+                  '<button type="button" class="nudge-btn" data-action="modal-now" data-target="end">Ahora</button>' +
+                '</div>' +
+              '</div>'
+            : '') +
+          durBadge +
+          overlapHtml +
+          (!isWake
+            ? '<div class="field"><label>Lugar</label><div class="wake-chips">' + placeChips + '</div></div>' +
+              '<div class="field"><label>Cómo durmió</label><div class="wake-chips">' + qualChips + '</div></div>' +
+              '<div class="field"><label for="m-note">Nota (opcional)</label><input id="m-note" class="input" type="text" maxlength="80" value="' + esc(m.note) + '" placeholder="Ej. Se durmió enseguida"></div>'
+            : '') +
+          '<button type="button" class="primary-cta" data-action="save-modal">Guardar</button>' +
+          (m.mode === 'edit' ? '<button type="button" class="btn-block danger" data-action="delete-modal">Eliminar registro</button>' : '') +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderBottomNav() {
+    return (
+      '<nav class="bottom-nav" aria-label="Navegación principal">' +
+        '<button type="button" class="nav-btn ' + (ui.tab === 'hoy' ? 'is-active' : '') + '" data-action="nav" data-tab="hoy">' +
+          '<span class="nav-ico">🌙</span><span>Hoy</span>' +
+        '</button>' +
+        '<button type="button" class="nav-btn ' + (ui.tab === 'resumen' ? 'is-active' : '') + '" data-action="nav" data-tab="resumen">' +
+          '<span class="nav-ico">📊</span><span>Resumen</span>' +
+        '</button>' +
+        '<button type="button" class="nav-btn ' + (ui.tab === 'ajustes' ? 'is-active' : '') + '" data-action="nav" data-tab="ajustes">' +
+          '<span class="nav-ico">⚙️</span><span>Ajustes</span>' +
+        '</button>' +
+      '</nav>'
+    );
+  }
+
+  function render() {
+    var root = document.getElementById('app');
+    if (!root) return;
+    var state = S.load();
+    applyTheme(state.settings.theme);
+
+    if (!state.profile.birthDate) {
+      root.innerHTML = renderOnboarding(state) + renderModal(state);
+      renderToastOnly();
+      return;
+    }
+
+    var content = '';
+    if (ui.tab === 'hoy') content = renderHoyTab(state);
+    else if (ui.tab === 'resumen') content = renderResumenTab(state);
+    else content = renderAjustesTab(state);
+
+    root.innerHTML =
+      '<main class="app-main">' +
+        renderHeader(state) +
+        content +
+      '</main>' +
+      renderBottomNav() +
+      renderModal(state);
+
+    renderToastOnly();
+  }
+
+  function openModal(opts) {
+    var now = Date.now();
+    var dayKey = ui.selectedDayKey;
+    var defStart = opts.startMs || (dayKey === E.toLocalDateKey(now) ? now - 45 * E.MIN_MS : E.timeStringToMs(dayKey, '10:00'));
+    var defEnd = opts.endMs || (dayKey === E.toLocalDateKey(now) ? now : defStart + 45 * E.MIN_MS);
+
+    ui.modal = {
+      mode: opts.mode || 'new',
+      entryId: opts.entryId || null,
+      type: opts.type || 'nap',
+      startDate: E.toLocalDateKey(defStart),
+      startTime: E.msToTimeString(defStart),
+      endDate: E.toLocalDateKey(defEnd),
+      endTime: E.msToTimeString(defEnd),
+      place: opts.place || '',
+      quality: opts.quality || '',
+      note: opts.note || ''
+    };
+    render();
+  }
+
+  function syncModalInputsToState() {
+    if (!ui.modal) return;
+    var sd = document.getElementById('m-start-date');
+    var st = document.getElementById('m-start-time');
+    var ed = document.getElementById('m-end-date');
+    var et = document.getElementById('m-end-time');
+    var nt = document.getElementById('m-note');
+    if (sd) ui.modal.startDate = sd.value;
+    if (st) ui.modal.startTime = st.value;
+    if (ed) ui.modal.endDate = ed.value;
+    if (et) ui.modal.endTime = et.value;
+    if (nt) ui.modal.note = nt.value;
+  }
+
+  function handleAction(target) {
+    var action = target.getAttribute('data-action');
+    if (!action) return;
+
+    var state = S.load();
+
+    if (action === 'load-demo') {
+      S.loadDemoData(Date.now());
+      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      ui.tab = 'hoy';
+      showToast('Datos de ejemplo cargados (Leo, 7 meses)', false);
+      render();
+      return;
+    }
+
+    if (action === 'nav') {
+      ui.tab = target.getAttribute('data-tab') || 'hoy';
+      ui.confirmReset = false;
+      render();
+      return;
+    }
+
+    if (action === 'toggle-theme') {
+      var cur = getResolvedTheme(state.settings.theme);
+      var nextTheme = cur === 'dark' ? 'oled' : (cur === 'oled' ? 'light' : 'dark');
+      S.updateSettings({ theme: nextTheme });
+      render();
+      return;
+    }
+
+    if (action === 'set-theme') {
+      S.updateSettings({ theme: target.getAttribute('data-theme') || 'auto' });
+      render();
+      return;
+    }
+
+    if (action === 'set-timeline-view') {
+      S.updateSettings({ timelineView: target.getAttribute('data-view') || 'scale' });
+      render();
+      return;
+    }
+
+    if (action === 'set-sleep-need') {
+      var offset = parseInt(target.getAttribute('data-offset') || '0', 10);
+      S.updateProfile({ sleepNeedOffsetMin: offset });
+      showToast('Calibración aplicada (' + (offset > 0 ? '+' : '') + offset + 'm)', false);
+      render();
+      return;
+    }
+
+    if (action === 'noise-toggle') {
+      if (N) {
+        N.toggle(state.settings.noiseType || 'pink', state.settings.noiseVolume || 0.45);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'noise-type') {
+      var nType = target.getAttribute('data-noise') || 'pink';
+      S.updateSettings({ noiseType: nType });
+      if (N) N.setType(nType);
+      render();
+      return;
+    }
+
+    if (action === 'toggle-noise-autostop') {
+      S.updateSettings({ noiseAutoStop: !state.settings.noiseAutoStop });
+      render();
+      return;
+    }
+
+    if (action === 'jump-day') {
+      var dayTarget = target.getAttribute('data-day');
+      if (dayTarget) {
+        ui.selectedDayKey = dayTarget;
+        ui.tab = 'hoy';
+        showToast('Viendo ' + E.formatDateLabelEs(dayTarget, E.toLocalDateKey(Date.now())), false);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'try-transition-naps') {
+      var tNaps = parseInt(target.getAttribute('data-naps') || '2', 10);
+      var todayK = E.toLocalDateKey(Date.now());
+      S.setDayNapOverride(todayK, tNaps);
+      ui.selectedDayKey = todayK;
+      ui.tab = 'hoy';
+      showToast('Probando plan de ' + tNaps + ' siestas hoy', false);
+      render();
+      return;
+    }
+
+    if (action === 'share-snapshot') {
+      if (!Y) return;
+      var shareUrl = global.location.href.split('#')[0].split('?')[0] + '#share=' + Y.encodeSnapshotLink(state);
+      if (navigator.share) {
+        navigator.share({ title: 'Siesta · Estado de ' + (state.profile.name || 'tu bebé'), url: shareUrl }).catch(function () {});
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).then(function () {
+          showToast('Enlace copiado para enviar por WhatsApp', false);
+        }).catch(function () {
+          showToast('No se pudo copiar automáticamente', false);
+        });
+      }
+      return;
+    }
+
+    if (action === 'gen-family-code') {
+      var codeInp = document.getElementById('sync-code');
+      if (codeInp && Y) codeInp.value = Y.generateFamilyCode();
+      return;
+    }
+
+    if (action === 'toggle-sql') {
+      ui.showSql = !ui.showSql;
+      render();
+      return;
+    }
+
+    if (action === 'copy-sync-sql') {
+      if (Y && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(Y.getSetupSQL()).then(function () {
+          showToast('SQL copiado al portapapeles', false);
+        });
+      }
+      return;
+    }
+
+    if (action === 'save-sync') {
+      var uEl = document.getElementById('sync-url');
+      var kEl = document.getElementById('sync-key');
+      var cEl = document.getElementById('sync-code');
+      var uVal = uEl ? uEl.value.trim().replace(/\/+$/, '') : '';
+      var kVal = kEl ? kEl.value.trim() : '';
+      var cVal = cEl ? cEl.value.trim().toUpperCase() : '';
+      if (!uVal || !kVal || !cVal) {
+        showToast('Completa URL, Anon Key y Código de familia', false);
+        return;
+      }
+      S.updateSync({ enabled: true, supabaseUrl: uVal, supabaseKey: kVal, familyCode: cVal });
+      if (Y) {
+        Y.syncNow().then(function (merged) {
+          showToast(merged ? 'Sincronizado correctamente' : 'Guardado, revisa la conexión o la tabla SQL', false);
+          render();
+        });
+      }
+      return;
+    }
+
+    if (action === 'copy-pair-link') {
+      if (!Y) return;
+      var uEl2 = document.getElementById('sync-url');
+      var kEl2 = document.getElementById('sync-key');
+      var cEl2 = document.getElementById('sync-code');
+      var cfg = {
+        supabaseUrl: uEl2 ? uEl2.value.trim() : (state.sync && state.sync.supabaseUrl),
+        supabaseKey: kEl2 ? kEl2.value.trim() : (state.sync && state.sync.supabaseKey),
+        familyCode: cEl2 ? cEl2.value.trim() : (state.sync && state.sync.familyCode)
+      };
+      if (!cfg.supabaseUrl || !cfg.supabaseKey || !cfg.familyCode) {
+        showToast('Primero completa los datos de sincronización', false);
+        return;
+      }
+      var pairUrl = global.location.href.split('#')[0].split('?')[0] + '#sync=' + Y.encodePairingConfig(cfg);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(pairUrl).then(function () {
+          showToast('Enlace de pareja copiado', false);
+        });
+      }
+      return;
+    }
+
+    if (action === 'disable-sync') {
+      S.updateSync({ enabled: false });
+      showToast('Sincronización desactivada', false);
+      render();
+      return;
+    }
+
+    if (action === 'open-bdb-import') {
+      ui.modal = {
+        mode: 'import-bdb',
+        daysBack: 30,
+        rawText: '',
+        dbBuffer: null,
+        dbError: '',
+        fileName: '',
+        forcedTypeFilter: null,
+        birthDate: E.addDaysToKey(E.toLocalDateKey(Date.now()), -180)
+      };
+      render();
+      return;
+    }
+
+    if (action === 'bdb-range') {
+      if (!ui.modal || ui.modal.mode !== 'import-bdb') return;
+      var tArea = document.getElementById('bdb-text');
+      if (tArea) ui.modal.rawText = tArea.value;
+      var bInp = document.getElementById('bdb-birth');
+      if (bInp) ui.modal.birthDate = bInp.value;
+      var dAttr = target.getAttribute('data-days');
+      ui.modal.daysBack = dAttr === 'all' ? null : parseInt(dAttr, 10);
+      render();
+      return;
+    }
+
+    if (action === 'bdb-type-filter') {
+      if (!ui.modal || ui.modal.mode !== 'import-bdb') return;
+      var tv = target.getAttribute('data-type-val');
+      ui.modal.forcedTypeFilter = (ui.modal.forcedTypeFilter === tv) ? null : tv;
+      render();
+      return;
+    }
+
+    if (action === 'bdb-confirm') {
+      if (!ui.modal || ui.modal.mode !== 'import-bdb' || !I) return;
+      var tArea2 = document.getElementById('bdb-text');
+      if (tArea2) ui.modal.rawText = tArea2.value;
+      var bInp2 = document.getElementById('bdb-birth');
+
+      var parsedNow = ui.modal.dbBuffer
+        ? I.parseBabyDaybookSQLite(ui.modal.dbBuffer, {
+            daysBack: ui.modal.daysBack,
+            nowMs: Date.now(),
+            existingEntries: state.entries || [],
+            forcedTypeFilter: ui.modal.forcedTypeFilter
+          })
+        : I.parseBabyDaybook(ui.modal.rawText || '', {
+            daysBack: ui.modal.daysBack,
+            nowMs: Date.now(),
+            existingEntries: state.entries || []
+          });
+
+      var babyInfo = parsedNow.dbMeta && parsedNow.dbMeta.babyInfo;
+      var profPatch = {};
+      if (!state.profile.birthDate) {
+        if (babyInfo && babyInfo.birthDate) profPatch.birthDate = babyInfo.birthDate;
+        else if (bInp2 && bInp2.value) profPatch.birthDate = bInp2.value;
+      }
+      if (!state.profile.name && babyInfo && babyInfo.name) {
+        profPatch.name = babyInfo.name;
+      }
+      var inf = parsedNow.inferredSchedule;
+      if (inf) {
+        if (inf.defaultWakeTime && state.profile.defaultWakeTime === '07:15') {
+          profPatch.defaultWakeTime = inf.defaultWakeTime;
+        }
+        if (inf.targetBedtime && state.profile.targetBedtime === '20:00') {
+          profPatch.targetBedtime = inf.targetBedtime;
+        }
+      }
+      if (Object.keys(profPatch).length > 0) {
+        S.updateProfile(profPatch);
+      }
+
+      var impRes = I.importParsedEntries(parsedNow.entries);
+      ui.modal = null;
+      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      ui.tab = 'resumen';
+      showToast('Importados ' + impRes.added + ' registros de Baby Daybook', false);
+      render();
+      return;
+    }
+
+    if (action === 'prev-day') {
+      ui.selectedDayKey = E.addDaysToKey(ui.selectedDayKey, -1);
+      render();
+      return;
+    }
+
+    if (action === 'next-day') {
+      var tk = E.toLocalDateKey(Date.now());
+      if (ui.selectedDayKey < tk) {
+        ui.selectedDayKey = E.addDaysToKey(ui.selectedDayKey, 1);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'go-today') {
+      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      render();
+      return;
+    }
+
+    if (action === 'quick-wake') {
+      var off = parseInt(target.getAttribute('data-offset') || '0', 10);
+      S.addEntry({ type: 'wake', startMs: Date.now() + off * E.MIN_MS });
+      showToast('Despertar registrado', false);
+      render();
+      return;
+    }
+
+    if (action === 'quick-wake-fixed') {
+      var tStr = target.getAttribute('data-time') || '07:00';
+      S.addEntry({ type: 'wake', startMs: E.timeStringToMs(ui.selectedDayKey, tStr) });
+      showToast('Despertar guardado a las ' + tStr, false);
+      render();
+      return;
+    }
+
+    if (action === 'start-nap') {
+      S.startSession('nap', Date.now());
+      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      render();
+      return;
+    }
+
+    if (action === 'start-night') {
+      S.startSession('night', Date.now());
+      ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      render();
+      return;
+    }
+
+    if (action === 'stop-active') {
+      if (N && state.settings.noiseAutoStop && N.getState().playing) {
+        N.stop();
+      }
+      var res = S.stopSession(Date.now());
+      if (res.entry && res.entry.type === 'nap') {
+        var dur = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
+        ui.recentNapFeedback = { entryId: res.entry.id, durMin: dur };
+        showToast('Siesta guardada (' + E.formatDuration(dur) + ')', false);
+      } else {
+        showToast('Buenos días ☀️ Sueño nocturno guardado', false);
+      }
+      render();
+      return;
+    }
+
+    if (action === 'rate-recent-nap') {
+      if (!ui.recentNapFeedback) return;
+      var qVal = target.getAttribute('data-quality') || '';
+      S.updateEntry(ui.recentNapFeedback.entryId, { quality: qVal });
+      ui.recentNapFeedback = null;
+      showToast('Calidad guardada (' + qVal + ') · Predicción actualizada', false);
+      render();
+      return;
+    }
+
+    if (action === 'dismiss-nap-feedback') {
+      ui.recentNapFeedback = null;
+      render();
+      return;
+    }
+
+    if (action === 'nudge-active') {
+      if (!state.activeSession) return;
+      var delta = parseInt(target.getAttribute('data-delta') || '0', 10);
+      S.adjustActiveStart(state.activeSession.startMs + delta * E.MIN_MS);
+      render();
+      return;
+    }
+
+    if (action === 'cancel-active') {
+      S.cancelActiveSession();
+      showToast('Temporizador cancelado', false);
+      render();
+      return;
+    }
+
+    if (action === 'edit-active') {
+      if (!state.activeSession) return;
+      openModal({
+        mode: 'edit-active',
+        type: state.activeSession.type,
+        startMs: state.activeSession.startMs,
+        place: state.activeSession.place,
+        quality: state.activeSession.quality,
+        note: state.activeSession.note
+      });
+      return;
+    }
+
+    if (action === 'set-day-naps') {
+      var rawN = target.getAttribute('data-naps');
+      S.setDayNapOverride(ui.selectedDayKey, rawN === 'auto' ? null : parseInt(rawN, 10));
+      render();
+      return;
+    }
+
+    if (action === 'set-stats-days') {
+      ui.statsDays = parseInt(target.getAttribute('data-days') || '7', 10);
+      render();
+      return;
+    }
+
+    if (action === 'open-modal') {
+      openModal({ mode: 'new', type: target.getAttribute('data-type') || 'nap' });
+      return;
+    }
+
+    if (action === 'open-modal-prefill') {
+      var tp = target.getAttribute('data-type') || 'nap';
+      var sMs = Number(target.getAttribute('data-start'));
+      var eMs = target.getAttribute('data-end') ? Number(target.getAttribute('data-end')) : (sMs + 60 * E.MIN_MS);
+      openModal({ mode: 'new', type: tp, startMs: sMs, endMs: eMs });
+      return;
+    }
+
+    if (action === 'edit-entry') {
+      var id = target.getAttribute('data-id');
+      var found = null;
+      for (var i = 0; i < state.entries.length; i++) {
+        if (state.entries[i].id === id) { found = state.entries[i]; break; }
+      }
+      if (!found) return;
+      openModal({
+        mode: 'edit',
+        entryId: found.id,
+        type: found.type,
+        startMs: found.startMs,
+        endMs: found.endMs || found.startMs,
+        place: found.place,
+        quality: found.quality,
+        note: found.note
+      });
+      return;
+    }
+
+    if (action === 'close-modal') {
+      ui.modal = null;
+      render();
+      return;
+    }
+
+    if (action === 'modal-chip') {
+      syncModalInputsToState();
+      var field = target.getAttribute('data-field');
+      var val = target.getAttribute('data-val');
+      ui.modal[field] = ui.modal[field] === val ? '' : val;
+      render();
+      return;
+    }
+
+    if (action === 'modal-nudge') {
+      syncModalInputsToState();
+      var tgt = target.getAttribute('data-target');
+      var dMin = parseInt(target.getAttribute('data-delta') || '0', 10);
+      if (tgt === 'start') {
+        var msS = E.timeStringToMs(ui.modal.startDate, ui.modal.startTime) + dMin * E.MIN_MS;
+        ui.modal.startDate = E.toLocalDateKey(msS);
+        ui.modal.startTime = E.msToTimeString(msS);
+      } else {
+        var msE = E.timeStringToMs(ui.modal.endDate, ui.modal.endTime) + dMin * E.MIN_MS;
+        ui.modal.endDate = E.toLocalDateKey(msE);
+        ui.modal.endTime = E.msToTimeString(msE);
+      }
+      render();
+      return;
+    }
+
+    if (action === 'modal-now') {
+      syncModalInputsToState();
+      var now = Date.now();
+      if (target.getAttribute('data-target') === 'start') {
+        ui.modal.startDate = E.toLocalDateKey(now);
+        ui.modal.startTime = E.msToTimeString(now);
+      } else {
+        ui.modal.endDate = E.toLocalDateKey(now);
+        ui.modal.endTime = E.msToTimeString(now);
+      }
+      render();
+      return;
+    }
+
+    if (action === 'save-modal') {
+      syncModalInputsToState();
+      var m = ui.modal;
+      var sMs2 = E.timeStringToMs(m.startDate, m.startTime);
+      var eMs2 = (m.type !== 'wake' && m.mode !== 'edit-active') ? E.timeStringToMs(m.endDate, m.endTime) : null;
+      if (eMs2 !== null && eMs2 <= sMs2) {
+        eMs2 += E.DAY_MS;
+      }
+
+      if (m.mode === 'edit-active') {
+        S.adjustActiveStart(sMs2);
+        S.updateActiveMeta({ place: m.place, quality: m.quality, note: m.note });
+        showToast('Sesión en curso actualizada', false);
+      } else if (m.mode === 'edit' && m.entryId) {
+        S.updateEntry(m.entryId, {
+          startMs: sMs2,
+          endMs: eMs2,
+          place: m.place,
+          quality: m.quality,
+          note: m.note
+        });
+        showToast('Registro actualizado', false);
+      } else {
+        S.addEntry({
+          type: m.type,
+          startMs: sMs2,
+          endMs: eMs2,
+          place: m.place,
+          quality: m.quality,
+          note: m.note
+        });
+        showToast('Registro guardado', false);
+      }
+      ui.modal = null;
+      render();
+      return;
+    }
+
+    if (action === 'delete-modal') {
+      if (ui.modal && ui.modal.entryId) {
+        S.deleteEntry(ui.modal.entryId);
+        ui.modal = null;
+        showToast('Registro eliminado', true);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'undo-delete') {
+      S.undoDelete();
+      ui.toast = null;
+      render();
+      return;
+    }
+
+    if (action === 'toggle-reminders') {
+      if (state.settings.remindersEnabled) {
+        S.updateSettings({ remindersEnabled: false });
+        render();
+      } else if (typeof global.Notification !== 'undefined') {
+        global.Notification.requestPermission().then(function (perm) {
+          if (perm === 'granted') {
+            S.updateSettings({ remindersEnabled: true });
+            showToast('Avisos SweetSpot activados', false);
+          } else {
+            showToast('Permiso de notificaciones denegado', false);
+          }
+          render();
+        });
+      }
+      return;
+    }
+
+    if (action === 'export-json') {
+      var json = S.exportJSON();
+      var blob = new Blob([json], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'siesta-backup-' + E.toLocalDateKey(Date.now()) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Copia exportada', false);
+      return;
+    }
+
+    if (action === 'ask-reset') {
+      ui.confirmReset = true;
+      render();
+      return;
+    }
+
+    if (action === 'cancel-reset') {
+      ui.confirmReset = false;
+      render();
+      return;
+    }
+
+    if (action === 'confirm-reset') {
+      S.resetAll();
+      ui.confirmReset = false;
+      ui.tab = 'hoy';
+      render();
+      return;
+    }
+  }
+
+  function updateLiveCounters() {
+    if (ui.tab !== 'hoy' || !currentSchedule || !currentSchedule.isToday) return;
+    var state = S.load();
+    var now = Date.now();
+
+    var napEl = document.querySelector('[data-live="nap-elapsed"]');
+    if (napEl && state.activeSession) {
+      var sec = Math.max(0, Math.floor((now - state.activeSession.startMs) / 1000));
+      napEl.textContent = E.formatTimerHMS(sec);
+    }
+
+    var awakeEl = document.querySelector('[data-live="awake-elapsed"]');
+    if (awakeEl && currentSchedule.mode === 'awake') {
+      var awakeMin = Math.max(0, (now - currentSchedule.lastWakeMs) / E.MIN_MS);
+      awakeEl.textContent = E.formatDuration(awakeMin);
+    }
+
+    var cdEl = document.querySelector('[data-live="countdown"]');
+    if (cdEl && currentSchedule.nextEvent) {
+      var cdMin = (currentSchedule.nextEvent.idealMs - now) / E.MIN_MS;
+      cdEl.textContent = E.formatCountdown(cdMin);
+    }
+
+    var nowLine = document.querySelector('[data-live-now-line="1"]');
+    if (nowLine) {
+      var dStart = Number(nowLine.getAttribute('data-day-start-ms'));
+      var minH = Number(nowLine.getAttribute('data-min-hour'));
+      var ppm = Number(nowLine.getAttribute('data-px-per-min'));
+      var ny = ((now - dStart) / E.MIN_MS - minH * 60) * ppm;
+      if (ny >= 0) {
+        nowLine.style.top = ny.toFixed(1) + 'px';
+        var badge = nowLine.querySelector('.scale-now-badge');
+        if (badge) badge.textContent = 'Ahora · ' + E.formatTime(now);
+      }
+    }
+  }
+
+  function checkReminders() {
+    var state = S.load();
+    if (!state.settings.remindersEnabled || typeof global.Notification === 'undefined' || global.Notification.permission !== 'granted') return;
+    if (!state.profile.birthDate) return;
+    var now = Date.now();
+    var sched = E.predictDaySchedule(E.toLocalDateKey(now), state, now);
+    if (sched.mode !== 'awake' || !sched.nextEvent) return;
+    var minsLeft = (sched.nextEvent.idealMs - now) / E.MIN_MS;
+    if (minsLeft <= 15 && minsLeft >= -2) {
+      var dedupKey = sched.dayKey + '_' + sched.nextEvent.kind + '_' + Math.round(sched.nextEvent.idealMs / E.MIN_MS);
+      if (!ui.notifiedKeys[dedupKey]) {
+        ui.notifiedKeys[dedupKey] = true;
+        try {
+          new global.Notification('Siesta · ' + sched.nextEvent.label, {
+            body: 'SweetSpot en ~' + Math.max(0, Math.round(minsLeft)) + ' min (' + E.formatTime(sched.nextEvent.idealMs) + ')',
+            icon: 'icons/icon-192.png'
+          });
+        } catch (e) {}
+      }
+    }
+  }
+
+  function initEvents() {
+    document.addEventListener('click', function (ev) {
+      var backdrop = ev.target.closest('[data-action="close-modal-backdrop"]');
+      if (backdrop && ev.target === backdrop) {
+        ui.modal = null;
+        render();
+        return;
+      }
+      var actionEl = ev.target.closest('[data-action]');
+      if (actionEl) {
+        handleAction(actionEl);
+      }
+    });
+
+    document.addEventListener('input', function (ev) {
+      if (ev.target && ev.target.id === 'noise-vol' && N) {
+        var vol = Math.max(0.1, Math.min(1, Number(ev.target.value) / 100));
+        N.setVolume(vol);
+        S.updateSettings({ noiseVolume: vol });
+      }
+      if (ev.target && ev.target.id === 'bdb-text' && ui.modal && ui.modal.mode === 'import-bdb') {
+        ui.modal.rawText = ev.target.value;
+        ui.modal.dbBuffer = null;
+        ui.modal.dbError = '';
+        var area = document.getElementById('bdb-preview-area');
+        var btn = document.getElementById('bdb-submit-btn');
+        if (area && btn) {
+          var p = buildBdbPreviewParts(S.load(), ui.modal);
+          area.innerHTML = p.previewHtml;
+          btn.disabled = !p.canImport;
+          btn.style.opacity = p.canImport ? '' : '0.45';
+          btn.style.cursor = p.canImport ? 'pointer' : 'default';
+          btn.textContent = p.canImport ? ('Importar ' + p.parsed.newCount + ' registros') : 'Importar registros';
+        }
+      }
+    });
+
+    document.addEventListener('change', function (ev) {
+      if (ev.target && ev.target.id === 'bdb-text' && ui.modal && ui.modal.mode === 'import-bdb') {
+        ui.modal.rawText = ev.target.value;
+        ui.modal.dbBuffer = null;
+        ui.modal.dbError = '';
+        render();
+        return;
+      }
+
+      if (ev.target && ev.target.id === 'bdb-file') {
+        var bFile = ev.target.files && ev.target.files[0];
+        if (!bFile || !ui.modal) return;
+        var bufReader = new FileReader();
+        bufReader.onload = function () {
+          var buf = bufReader.result;
+          var u8 = new Uint8Array(buf);
+          ui.modal.fileName = bFile.name || '';
+          ui.modal.forcedTypeFilter = null;
+          if (I && I.isSQLiteHeader(buf)) {
+            ui.modal.dbBuffer = buf;
+            ui.modal.dbError = '';
+            ui.modal.rawText = '';
+            render();
+            return;
+          }
+          // Detect ZIP (.zip) or GZIP (.gz) compressed backups
+          if ((u8.length >= 2 && u8[0] === 0x50 && u8[1] === 0x4b) || (u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b)) {
+            ui.modal.dbBuffer = null;
+            ui.modal.rawText = '';
+            ui.modal.dbError = 'Este archivo está comprimido (.zip/.gz). Descomprímelo primero para seleccionar el archivo .db interior.';
+            render();
+            return;
+          }
+          ui.modal.dbBuffer = null;
+          ui.modal.dbError = '';
+          ui.modal.rawText = new TextDecoder('utf-8').decode(buf);
+          render();
+        };
+        bufReader.readAsArrayBuffer(bFile);
+        return;
+      }
+      if (ev.target && ev.target.id === 'import-file') {
+        var file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        var reader = new FileReader();
+        reader.onload = function () {
+          try {
+            S.importJSON(reader.result);
+            ui.selectedDayKey = E.toLocalDateKey(Date.now());
+            ui.tab = 'hoy';
+            showToast('Historial importado correctamente', false);
+            render();
+          } catch (err) {
+            showToast('Error al importar el archivo JSON', false);
+          }
+        };
+        reader.readAsText(file);
+        return;
+      }
+
+      if (ui.modal && ev.target && ev.target.id && ev.target.id.indexOf('m-') === 0) {
+        syncModalInputsToState();
+        render();
+      }
+    });
+
+    document.addEventListener('submit', function (ev) {
+      if (ev.target && ev.target.id === 'onboarding-form') {
+        ev.preventDefault();
+        var name = document.getElementById('ob-name').value.trim();
+        var birth = document.getElementById('ob-birth').value;
+        var wake = document.getElementById('ob-wake').value;
+        if (!birth) return;
+        S.updateProfile({ name: name, birthDate: birth, defaultWakeTime: wake || '07:15' });
+        if (wake) {
+          var tk = E.toLocalDateKey(Date.now());
+          S.addEntry({ type: 'wake', startMs: E.timeStringToMs(tk, wake) });
+        }
+        render();
+        return;
+      }
+
+      if (ev.target && ev.target.id === 'settings-form') {
+        ev.preventDefault();
+        var nVal = document.getElementById('set-name').value.trim();
+        var bVal = document.getElementById('set-birth').value;
+        var wVal = document.getElementById('set-wake').value || '07:15';
+        var bedVal = document.getElementById('set-bed').value || '20:00';
+        var napsRaw = document.getElementById('set-naps').value;
+        S.updateProfile({
+          name: nVal,
+          birthDate: bVal,
+          defaultWakeTime: wVal,
+          targetBedtime: bedVal,
+          targetNaps: napsRaw === 'auto' ? null : parseInt(napsRaw, 10)
+        });
+        showToast('Ajustes guardados', false);
+        render();
+      }
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) {
+        updateLiveCounters();
+        if (Y) Y.syncNow().then(function (m) { if (m) render(); });
+        if (!ui.modal && (!document.activeElement || document.activeElement.tagName === 'BODY')) {
+          render();
+        }
+      }
+    });
+
+    // Live 1s ticker (DOM text only, never wipes inputs)
+    setInterval(updateLiveCounters, 1000);
+
+    // Periodic 60s full refresh when idle
+    setInterval(function () {
+      if (ui.tab === 'hoy' && !ui.modal && (!document.activeElement || document.activeElement.tagName === 'BODY')) {
+        render();
+      }
+      checkReminders();
+    }, 60000);
+  }
+
+  function registerSW() {
+    if (!('serviceWorker' in navigator)) return;
+    var isSecure = global.location.protocol === 'https:' || global.location.hostname === 'localhost' || global.location.hostname === '127.0.0.1';
+    if (!isSecure) return;
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+
+  function handleIncomingHash() {
+    var h = global.location.hash || '';
+    if (!h || !Y) return;
+    try {
+      if (h.indexOf('#sync=') === 0) {
+        var cfg = Y.decodePairingConfig(h.slice(6));
+        S.updateSync({
+          enabled: true,
+          supabaseUrl: cfg.supabaseUrl,
+          supabaseKey: cfg.supabaseKey,
+          familyCode: cfg.familyCode
+        });
+        if (global.history && global.history.replaceState) {
+          global.history.replaceState(null, '', global.location.pathname + global.location.search);
+        }
+        Y.syncNow().then(function () {
+          showToast('Sincronización con tu pareja activada', false);
+          render();
+        });
+      } else if (h.indexOf('#share=') === 0) {
+        var snap = Y.decodeSnapshotLink(h.slice(7));
+        var merged = Y.mergeStates(S.load(), snap);
+        S.save(merged, { skipSync: true });
+        if (global.history && global.history.replaceState) {
+          global.history.replaceState(null, '', global.location.pathname + global.location.search);
+        }
+        showToast('Estado recibido y combinado', false);
+      }
+    } catch (e) {}
+  }
+
+  function boot() {
+    var search = global.location.search || '';
+    if (search.indexOf('demo=1') !== -1) {
+      var st = S.load();
+      if (!st.profile.birthDate) {
+        S.loadDemoData(Date.now());
+      }
+    }
+    if (search.indexOf('theme=oled') !== -1) {
+      S.updateSettings({ theme: 'oled' });
+    }
+    if (search.indexOf('tab=resumen') !== -1) ui.tab = 'resumen';
+    else if (search.indexOf('tab=ajustes') !== -1) ui.tab = 'ajustes';
+    if (search.indexOf('modal=import-bdb') !== -1) {
+      ui.modal = {
+        mode: 'import-bdb',
+        daysBack: 30,
+        rawText: 'Type,Start,End,Notes\nSleep,' + E.toLocalDateKey(Date.now() - E.DAY_MS) + ' 09:15,' + E.toLocalDateKey(Date.now() - E.DAY_MS) + ' 10:35,Cuna\nDiaper,' + E.toLocalDateKey(Date.now() - E.DAY_MS) + ' 11:00,' + E.toLocalDateKey(Date.now() - E.DAY_MS) + ' 11:05,\nSleep,' + E.toLocalDateKey(Date.now() - E.DAY_MS) + ' 20:10,' + E.toLocalDateKey(Date.now()) + ' 07:05,Noche',
+        dbBuffer: null,
+        dbError: '',
+        fileName: '',
+        forcedTypeFilter: null,
+        birthDate: ''
+      };
+    }
+
+    handleIncomingHash();
+    initEvents();
+    render();
+    registerSW();
+    if (Y) {
+      Y.startPolling(function (status) {
+        if (status && status.state === 'ok' && !ui.modal && (!document.activeElement || document.activeElement.tagName === 'BODY')) {
+          render();
+        }
+      });
+    }
+  }
+
+  global.SiestaApp = {
+    render: render
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})(window);

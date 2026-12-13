@@ -1,0 +1,593 @@
+(function (global) {
+  'use strict';
+
+  var STORAGE_KEY = 'siesta_app_v1';
+  var lastDeleted = null;
+
+  function clone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function makeId() {
+    return 's_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function defaultState() {
+    return {
+      version: 2,
+      profile: {
+        name: '',
+        birthDate: '',
+        defaultWakeTime: '07:15',
+        targetBedtime: '20:00',
+        targetNaps: null,
+        sleepNeedOffsetMin: 0
+      },
+      profileUpdatedAt: 0,
+      settings: {
+        theme: 'auto',
+        remindersEnabled: false,
+        timelineView: 'scale',
+        noiseAutoStop: true,
+        noiseType: 'pink',
+        noiseVolume: 0.45
+      },
+      sync: {
+        enabled: false,
+        supabaseUrl: '',
+        supabaseKey: '',
+        familyCode: '',
+        lastSyncMs: null
+      },
+      dayNapOverrides: {},
+      activeSession: null,
+      activeUpdatedAt: 0,
+      deletedIds: {},
+      entries: []
+    };
+  }
+
+  function sanitizeEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var type = raw.type;
+    if (type !== 'nap' && type !== 'wake' && type !== 'night') return null;
+    var startMs = Number(raw.startMs);
+    if (!isFinite(startMs)) return null;
+    var endMs = raw.endMs !== null && raw.endMs !== undefined ? Number(raw.endMs) : null;
+    if (type !== 'wake' && endMs !== null && (!isFinite(endMs) || endMs <= startMs)) {
+      endMs = startMs + 60000;
+    }
+    return {
+      id: raw.id ? String(raw.id) : makeId(),
+      type: type,
+      startMs: startMs,
+      endMs: type === 'wake' ? null : endMs,
+      place: raw.place ? String(raw.place) : '',
+      quality: raw.quality ? String(raw.quality) : '',
+      note: raw.note ? String(raw.note) : '',
+      updatedAt: isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : startMs
+    };
+  }
+
+  function sanitizeState(raw) {
+    var base = defaultState();
+    if (!raw || typeof raw !== 'object') return base;
+
+    if (raw.profile && typeof raw.profile === 'object') {
+      base.profile.name = typeof raw.profile.name === 'string' ? raw.profile.name.slice(0, 40) : '';
+      base.profile.birthDate = typeof raw.profile.birthDate === 'string' ? raw.profile.birthDate : '';
+      base.profile.defaultWakeTime = typeof raw.profile.defaultWakeTime === 'string' && /^\d{2}:\d{2}$/.test(raw.profile.defaultWakeTime)
+        ? raw.profile.defaultWakeTime : '07:15';
+      base.profile.targetBedtime = typeof raw.profile.targetBedtime === 'string' && /^\d{2}:\d{2}$/.test(raw.profile.targetBedtime)
+        ? raw.profile.targetBedtime : '20:00';
+      base.profile.targetNaps = (typeof raw.profile.targetNaps === 'number' && raw.profile.targetNaps >= 1 && raw.profile.targetNaps <= 5)
+        ? Math.round(raw.profile.targetNaps) : null;
+      if (typeof raw.profile.sleepNeedOffsetMin === 'number' && isFinite(raw.profile.sleepNeedOffsetMin)) {
+        base.profile.sleepNeedOffsetMin = Math.max(-20, Math.min(20, Math.round(raw.profile.sleepNeedOffsetMin)));
+      }
+    }
+    if (isFinite(Number(raw.profileUpdatedAt))) {
+      base.profileUpdatedAt = Number(raw.profileUpdatedAt);
+    }
+
+    if (raw.settings && typeof raw.settings === 'object') {
+      if (raw.settings.theme === 'auto' || raw.settings.theme === 'dark' || raw.settings.theme === 'light' || raw.settings.theme === 'oled') {
+        base.settings.theme = raw.settings.theme;
+      }
+      base.settings.remindersEnabled = Boolean(raw.settings.remindersEnabled);
+      if (raw.settings.timelineView === 'scale' || raw.settings.timelineView === 'list') {
+        base.settings.timelineView = raw.settings.timelineView;
+      }
+      if (typeof raw.settings.noiseAutoStop === 'boolean') {
+        base.settings.noiseAutoStop = raw.settings.noiseAutoStop;
+      }
+      if (raw.settings.noiseType === 'pink' || raw.settings.noiseType === 'brown' || raw.settings.noiseType === 'shush') {
+        base.settings.noiseType = raw.settings.noiseType;
+      }
+      if (typeof raw.settings.noiseVolume === 'number' && isFinite(raw.settings.noiseVolume)) {
+        base.settings.noiseVolume = Math.max(0.05, Math.min(1, raw.settings.noiseVolume));
+      }
+    }
+
+    if (raw.sync && typeof raw.sync === 'object') {
+      base.sync.enabled = Boolean(raw.sync.enabled);
+      base.sync.supabaseUrl = typeof raw.sync.supabaseUrl === 'string' ? raw.sync.supabaseUrl.trim().replace(/\/+$/, '') : '';
+      base.sync.supabaseKey = typeof raw.sync.supabaseKey === 'string' ? raw.sync.supabaseKey.trim() : '';
+      base.sync.familyCode = typeof raw.sync.familyCode === 'string' ? raw.sync.familyCode.trim().toUpperCase().slice(0, 24) : '';
+      base.sync.lastSyncMs = isFinite(Number(raw.sync.lastSyncMs)) && Number(raw.sync.lastSyncMs) > 0 ? Number(raw.sync.lastSyncMs) : null;
+    }
+
+    if (raw.dayNapOverrides && typeof raw.dayNapOverrides === 'object') {
+      var keys = Object.keys(raw.dayNapOverrides);
+      for (var k = 0; k < keys.length; k++) {
+        var val = raw.dayNapOverrides[keys[k]];
+        if (typeof val === 'number' && val >= 1 && val <= 5) {
+          base.dayNapOverrides[keys[k]] = Math.round(val);
+        }
+      }
+    }
+
+    if (raw.activeSession && typeof raw.activeSession === 'object') {
+      var act = raw.activeSession;
+      if ((act.type === 'nap' || act.type === 'night') && isFinite(Number(act.startMs))) {
+        base.activeSession = {
+          id: act.id ? String(act.id) : makeId(),
+          type: act.type,
+          startMs: Number(act.startMs),
+          place: act.place ? String(act.place) : '',
+          quality: act.quality ? String(act.quality) : '',
+          note: act.note ? String(act.note) : ''
+        };
+      }
+    }
+    if (isFinite(Number(raw.activeUpdatedAt))) {
+      base.activeUpdatedAt = Number(raw.activeUpdatedAt);
+    }
+
+    if (raw.deletedIds && typeof raw.deletedIds === 'object') {
+      var cutoff = Date.now() - 30 * 86400000;
+      var dKeys = Object.keys(raw.deletedIds);
+      for (var di = 0; di < dKeys.length; di++) {
+        var ts = Number(raw.deletedIds[dKeys[di]]);
+        if (isFinite(ts) && ts > cutoff) {
+          base.deletedIds[dKeys[di]] = ts;
+        }
+      }
+    }
+
+    if (Array.isArray(raw.entries)) {
+      for (var i = 0; i < raw.entries.length; i++) {
+        var clean = sanitizeEntry(raw.entries[i]);
+        if (clean) base.entries.push(clean);
+      }
+      base.entries.sort(function (a, b) { return a.startMs - b.startMs; });
+    }
+
+    return base;
+  }
+
+  function load() {
+    try {
+      var raw = global.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultState();
+      return sanitizeState(JSON.parse(raw));
+    } catch (e) {
+      return defaultState();
+    }
+  }
+
+  function save(state, opts) {
+    var clean = sanitizeState(state);
+    try {
+      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    } catch (e) {
+      // Ignore storage quota issues gracefully
+    }
+    if ((!opts || !opts.skipSync) && global.SiestaSync && typeof global.SiestaSync.schedulePush === 'function') {
+      global.SiestaSync.schedulePush();
+    }
+    return clean;
+  }
+
+  function updateProfile(patch) {
+    var state = load();
+    state.profile = Object.assign({}, state.profile, patch);
+    state.profileUpdatedAt = Date.now();
+    return save(state);
+  }
+
+  function updateSettings(patch) {
+    var state = load();
+    state.settings = Object.assign({}, state.settings, patch);
+    return save(state, { skipSync: true });
+  }
+
+  function updateSync(patch) {
+    var state = load();
+    state.sync = Object.assign({}, state.sync, patch);
+    return save(state, { skipSync: true });
+  }
+
+  function setDayNapOverride(dayKey, val) {
+    var state = load();
+    if (val === null || val === undefined) {
+      delete state.dayNapOverrides[dayKey];
+    } else {
+      state.dayNapOverrides[dayKey] = Math.max(1, Math.min(5, Math.round(val)));
+    }
+    return save(state);
+  }
+
+  function startSession(type, startMs, extra) {
+    var state = load();
+    var ex = extra || {};
+    state.activeSession = {
+      id: makeId(),
+      type: type === 'night' ? 'night' : 'nap',
+      startMs: startMs || Date.now(),
+      place: ex.place || '',
+      quality: ex.quality || '',
+      note: ex.note || ''
+    };
+    state.activeUpdatedAt = Date.now();
+    return save(state);
+  }
+
+  function adjustActiveStart(newStartMs) {
+    var state = load();
+    if (!state.activeSession) return state;
+    state.activeSession.startMs = Math.min(Date.now(), newStartMs);
+    state.activeUpdatedAt = Date.now();
+    return save(state);
+  }
+
+  function updateActiveMeta(patch) {
+    var state = load();
+    if (!state.activeSession) return state;
+    state.activeSession = Object.assign({}, state.activeSession, patch);
+    state.activeUpdatedAt = Date.now();
+    return save(state);
+  }
+
+  function stopSession(endMs, extra) {
+    var state = load();
+    if (!state.activeSession) return { state: state, entry: null };
+    var act = state.activeSession;
+    var end = endMs || Date.now();
+    if (end <= act.startMs) {
+      end = act.startMs + 60000;
+    }
+    var ex = extra || {};
+    var now = Date.now();
+    var entry = sanitizeEntry({
+      id: act.id,
+      type: act.type,
+      startMs: act.startMs,
+      endMs: end,
+      place: ex.place !== undefined ? ex.place : act.place,
+      quality: ex.quality !== undefined ? ex.quality : act.quality,
+      note: ex.note !== undefined ? ex.note : act.note,
+      updatedAt: now
+    });
+    state.activeSession = null;
+    state.activeUpdatedAt = now;
+    if (entry) {
+      state.entries.push(entry);
+      state.entries.sort(function (a, b) { return a.startMs - b.startMs; });
+    }
+    return { state: save(state), entry: entry };
+  }
+
+  function cancelActiveSession() {
+    var state = load();
+    state.activeSession = null;
+    state.activeUpdatedAt = Date.now();
+    return save(state);
+  }
+
+  function addEntry(rawEntry) {
+    var state = load();
+    var payload = Object.assign({}, rawEntry, { updatedAt: rawEntry && rawEntry.updatedAt ? rawEntry.updatedAt : Date.now() });
+    var entry = sanitizeEntry(payload);
+    if (!entry) return { state: state, entry: null };
+    state.entries.push(entry);
+    state.entries.sort(function (a, b) { return a.startMs - b.startMs; });
+    return { state: save(state), entry: entry };
+  }
+
+  function updateEntry(id, patch) {
+    var state = load();
+    var updated = null;
+    for (var i = 0; i < state.entries.length; i++) {
+      if (state.entries[i].id === id) {
+        var merged = Object.assign({}, state.entries[i], patch, { id: id, updatedAt: Date.now() });
+        updated = sanitizeEntry(merged);
+        if (updated) state.entries[i] = updated;
+        break;
+      }
+    }
+    state.entries.sort(function (a, b) { return a.startMs - b.startMs; });
+    return { state: save(state), entry: updated };
+  }
+
+  function deleteEntry(id) {
+    var state = load();
+    var removed = null;
+    var next = [];
+    for (var i = 0; i < state.entries.length; i++) {
+      if (state.entries[i].id === id) {
+        removed = clone(state.entries[i]);
+      } else {
+        next.push(state.entries[i]);
+      }
+    }
+    if (removed) {
+      lastDeleted = removed;
+      state.entries = next;
+      state.deletedIds[id] = Date.now();
+      save(state);
+    }
+    return { state: state, removed: removed };
+  }
+
+  function undoDelete() {
+    if (!lastDeleted) return null;
+    var toRestore = lastDeleted;
+    lastDeleted = null;
+    var state = load();
+    delete state.deletedIds[toRestore.id];
+    toRestore.updatedAt = Date.now();
+    state.entries.push(sanitizeEntry(toRestore));
+    state.entries.sort(function (a, b) { return a.startMs - b.startMs; });
+    return save(state);
+  }
+
+  function canUndo() {
+    return Boolean(lastDeleted);
+  }
+
+  function findOverlaps(startMs, endMs, excludeId) {
+    var state = load();
+    var end = endMs || startMs;
+    var overlaps = [];
+    for (var i = 0; i < state.entries.length; i++) {
+      var e = state.entries[i];
+      if (excludeId && e.id === excludeId) continue;
+      if (e.type === 'wake') continue;
+      var eEnd = e.endMs || e.startMs;
+      if (startMs < eEnd && end > e.startMs) {
+        overlaps.push(e);
+      }
+    }
+    return overlaps;
+  }
+
+  function exportJSON() {
+    var state = load();
+    return JSON.stringify({
+      app: 'Siesta',
+      exportedAt: new Date().toISOString(),
+      data: state
+    }, null, 2);
+  }
+
+  function importJSON(rawString) {
+    var parsed = JSON.parse(rawString);
+    var payload = parsed && parsed.data ? parsed.data : parsed;
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.entries)) {
+      throw new Error('Formato de copia de seguridad no válido.');
+    }
+    var clean = sanitizeState(payload);
+    return save(clean);
+  }
+
+  function resetAll() {
+    lastDeleted = null;
+    var fresh = defaultState();
+    try {
+      global.localStorage.removeItem(STORAGE_KEY);
+    } catch (e) {}
+    return fresh;
+  }
+
+  /**
+   * Generates a realistic 10-day log for a ~7-month-old baby ("Leo") ending right before nowMs.
+   */
+  function loadDemoData(nowMs) {
+    var E = global.SiestaEngine;
+    var now = nowMs || Date.now();
+    var todayKey = E.toLocalDateKey(now);
+
+    // Birth date ~7 months ago (215 days)
+    var birthDateObj = new Date(now - 215 * E.DAY_MS);
+    var birthDateStr = E.toLocalDateKey(birthDateObj);
+
+    var entries = [];
+    var places = ['Cuna', 'Cuna', 'Carrito', 'Cuna', 'Brazos'];
+    var templates = [
+      { wake: '07:10', n1: [125, 78], n2: [148, 82], n3: [152, 34], bed: 165 },
+      { wake: '07:20', n1: [132, 42], n2: [138, 95], n3: [158, 30], bed: 170 },
+      { wake: '06:58', n1: [122, 85], n2: [145, 70], n3: [148, 36], bed: 162 },
+      { wake: '07:15', n1: [130, 34], n2: [132, 105], n3: [160, 32], bed: 168 },
+      { wake: '07:05', n1: [126, 75], n2: [146, 80], n3: [155, 38], bed: 172 },
+      { wake: '07:25', n1: [128, 88], n2: [150, 62], n3: [150, 30], bed: 166 },
+      { wake: '07:12', n1: [124, 92], n2: [152, 74], n3: [154, 35], bed: 168 },
+      { wake: '07:02', n1: [128, 65], n2: [144, 84], n3: [152, 33], bed: 165 },
+      { wake: '07:18', n1: [130, 80], n2: [146, 76], n3: [156, 32], bed: 170 }
+    ];
+
+    for (var d = 9; d >= 1; d--) {
+      var dk = E.addDaysToKey(todayKey, -d);
+      var tpl = templates[(9 - d) % templates.length];
+      var wakeMs = E.timeStringToMs(dk, tpl.wake);
+
+      entries.push({
+        id: 'demo_w_' + d,
+        type: 'wake',
+        startMs: wakeMs,
+        endMs: null,
+        place: '',
+        quality: '',
+        note: ''
+      });
+
+      var n1Start = wakeMs + tpl.n1[0] * E.MIN_MS;
+      var n1End = n1Start + tpl.n1[1] * E.MIN_MS;
+      entries.push({
+        id: 'demo_n1_' + d,
+        type: 'nap',
+        startMs: n1Start,
+        endMs: n1End,
+        place: 'Cuna',
+        quality: tpl.n1[1] < 40 ? 'Corta' : 'Tranquila',
+        note: ''
+      });
+
+      var n2Start = n1End + tpl.n2[0] * E.MIN_MS;
+      var n2End = n2Start + tpl.n2[1] * E.MIN_MS;
+      entries.push({
+        id: 'demo_n2_' + d,
+        type: 'nap',
+        startMs: n2Start,
+        endMs: n2End,
+        place: places[d % places.length],
+        quality: 'Tranquila',
+        note: ''
+      });
+
+      var n3Start = n2End + tpl.n3[0] * E.MIN_MS;
+      var n3End = n3Start + tpl.n3[1] * E.MIN_MS;
+      entries.push({
+        id: 'demo_n3_' + d,
+        type: 'nap',
+        startMs: n3Start,
+        endMs: n3End,
+        place: d % 2 === 0 ? 'Carrito' : 'Cuna',
+        quality: tpl.n3[1] < 38 ? 'Corta' : 'Tranquila',
+        note: ''
+      });
+
+      var bedStart = n3End + tpl.bed * E.MIN_MS;
+      var nextWakeRef = d === 1 ? E.timeStringToMs(todayKey, '07:10') : E.timeStringToMs(E.addDaysToKey(dk, 1), templates[(10 - d) % templates.length].wake);
+      if (d === 1 && now < nextWakeRef) {
+        nextWakeRef = now - 45 * E.MIN_MS;
+      }
+      entries.push({
+        id: 'demo_bed_' + d,
+        type: 'night',
+        startMs: bedStart,
+        endMs: nextWakeRef,
+        place: 'Cuna',
+        quality: 'Tranquila',
+        note: ''
+      });
+    }
+
+    // Today's anchor & completed morning nap(s) strictly before nowMs
+    var todayWakeMs = E.timeStringToMs(todayKey, '07:10');
+    if (now < todayWakeMs + 30 * E.MIN_MS) {
+      todayWakeMs = now - 95 * E.MIN_MS;
+    }
+    entries.push({
+      id: 'demo_w_0',
+      type: 'wake',
+      startMs: todayWakeMs,
+      endMs: null,
+      place: '',
+      quality: '',
+      note: ''
+    });
+
+    // If enough time has passed since morning wake, add a completed morning nap (and maybe nap 2 if evening)
+    var n1StartToday = todayWakeMs + 128 * E.MIN_MS;
+    var n1EndToday = n1StartToday + 36 * E.MIN_MS; // Short 36m morning nap to showcase adaptive adjustment!
+    if (n1EndToday < now - 15 * E.MIN_MS) {
+      entries.push({
+        id: 'demo_n1_0',
+        type: 'nap',
+        startMs: n1StartToday,
+        endMs: n1EndToday,
+        place: 'Cuna',
+        quality: 'Corta',
+        note: 'Despertó pronto, ajustando siguiente ventana'
+      });
+
+      var n2StartToday = n1EndToday + 135 * E.MIN_MS;
+      var n2EndToday = n2StartToday + 82 * E.MIN_MS;
+      if (n2EndToday < now - 15 * E.MIN_MS) {
+        entries.push({
+          id: 'demo_n2_0',
+          type: 'nap',
+          startMs: n2StartToday,
+          endMs: n2EndToday,
+          place: 'Cuna',
+          quality: 'Tranquila',
+          note: ''
+        });
+
+        var n3StartToday = n2EndToday + 150 * E.MIN_MS;
+        var n3EndToday = n3StartToday + 34 * E.MIN_MS;
+        if (n3EndToday < now - 15 * E.MIN_MS) {
+          entries.push({
+            id: 'demo_n3_0',
+            type: 'nap',
+            startMs: n3StartToday,
+            endMs: n3EndToday,
+            place: 'Carrito',
+            quality: 'Corta',
+            note: ''
+          });
+        }
+      }
+    }
+
+    var cur = load();
+    var state = {
+      version: 2,
+      profile: {
+        name: 'Leo',
+        birthDate: birthDateStr,
+        defaultWakeTime: '07:15',
+        targetBedtime: '20:00',
+        targetNaps: null,
+        sleepNeedOffsetMin: 0
+      },
+      profileUpdatedAt: now,
+      settings: cur.settings,
+      sync: cur.sync,
+      dayNapOverrides: {},
+      activeSession: null,
+      activeUpdatedAt: now,
+      deletedIds: {},
+      entries: entries
+    };
+
+    lastDeleted = null;
+    return save(state, { skipSync: true });
+  }
+
+  global.SiestaStore = {
+    STORAGE_KEY: STORAGE_KEY,
+    load: load,
+    save: save,
+    updateProfile: updateProfile,
+    updateSettings: updateSettings,
+    updateSync: updateSync,
+    setDayNapOverride: setDayNapOverride,
+    startSession: startSession,
+    adjustActiveStart: adjustActiveStart,
+    updateActiveMeta: updateActiveMeta,
+    stopSession: stopSession,
+    cancelActiveSession: cancelActiveSession,
+    addEntry: addEntry,
+    updateEntry: updateEntry,
+    deleteEntry: deleteEntry,
+    undoDelete: undoDelete,
+    canUndo: canUndo,
+    findOverlaps: findOverlaps,
+    exportJSON: exportJSON,
+    importJSON: importJSON,
+    resetAll: resetAll,
+    loadDemoData: loadDemoData
+  };
+})(window);

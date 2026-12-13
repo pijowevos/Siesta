@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Siesta — Tests del motor y persistencia</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0D1221; color: #F1F5F9; padding: 24px; max-width: 760px; margin: 0 auto; }
+    .pass { color: #6EE7B7; }
+    .fail { color: #FB7185; font-weight: 700; }
+    pre { background: #161D33; padding: 14px; border-radius: 12px; border: 1px solid rgba(148,163,184,0.2); }
+  </style>
+  <script src="../js/engine.js"></script>
+  <script src="../js/storage.js"></script>
+  <script src="../js/noise.js"></script>
+  <script src="../js/sync.js"></script>
+  <script src="../js/sqlite-reader.js"></script>
+  <script src="../js/importer.js"></script>
+</head>
+<body>
+  <h1>Siesta — Suite de verificación</h1>
+  <div id="summary"></div>
+  <pre id="log"></pre>
+
+  <script>
+    (function () {
+      var E = window.SiestaEngine;
+      var S = window.SiestaStore;
+      var results = [];
+
+      function assert(cond, name) {
+        results.push({ ok: Boolean(cond), name: name });
+      }
+
+      // Clear localStorage before tests
+      S.resetAll();
+
+      // 1. Age calculation & smooth baseline interpolation across 1m, 3m, 6m, 9m, 15m, 24m
+      var ref = new Date(2026, 11, 13, 12, 0, 0);
+      var ages = [30, 90, 180, 270, 450, 730];
+      var baselines = ages.map(function (d) { return E.getAgeBaseline(d); });
+      assert(baselines[0].recommendedNaps >= 4, '1m baby recommends >=4 naps');
+      assert(baselines[1].recommendedNaps === 4, '3m baby recommends 4 naps');
+      assert(baselines[2].recommendedNaps === 3, '6m baby recommends 3 naps');
+      assert(baselines[3].recommendedNaps === 2, '9m baby recommends 2 naps');
+      assert(baselines[4].recommendedNaps <= 2, '15m baby recommends 1-2 naps');
+      assert(baselines[5].recommendedNaps === 1, '24m toddler recommends 1 nap');
+      assert(baselines[0].totalDaySleepMin > baselines[5].totalDaySleepMin, 'Day sleep decreases from 1m to 24m');
+      assert(E.formatAgeEs('2026-05-13', ref).indexOf('7 meses') !== -1, 'Age formatting in Spanish works');
+
+      // 2. Progressive wake windows (ww[0] < ww[last])
+      baselines.forEach(function (b, idx) {
+        assert(b.wakeWindows[0] < b.wakeWindows[b.wakeWindows.length - 1], 'Progressive WW for age idx ' + idx);
+      });
+
+      // 3. Short-nap compensation (25m) reduces next WW & long-nap compensation (120m) extends next WW
+      var dayKey = '2026-12-13';
+      var birth6m = '2026-06-13';
+      var wakeMs = E.timeStringToMs(dayKey, '07:00');
+      var nap1Start = E.timeStringToMs(dayKey, '09:15');
+
+      var baseState = {
+        profile: { birthDate: birth6m, defaultWakeTime: '07:00', targetBedtime: '20:00', targetNaps: 3 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'w1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'n1', type: 'nap', startMs: nap1Start, endMs: nap1Start + 65 * E.MIN_MS }
+        ]
+      };
+      var shortState = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'w1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'n1', type: 'nap', startMs: nap1Start, endMs: nap1Start + 25 * E.MIN_MS }
+        ]
+      };
+      var longState = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'w1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'n1', type: 'nap', startMs: nap1Start, endMs: nap1Start + 120 * E.MIN_MS }
+        ]
+      };
+      var schedNorm = E.predictDaySchedule(dayKey, baseState, nap1Start + 70 * E.MIN_MS);
+      var schedShort = E.predictDaySchedule(dayKey, shortState, nap1Start + 30 * E.MIN_MS);
+      var schedLong = E.predictDaySchedule(dayKey, longState, nap1Start + 125 * E.MIN_MS);
+
+      assert(schedShort.nextEvent.wakeWindowMin < schedNorm.nextEvent.wakeWindowMin, 'Short 25m nap shortens next wake window');
+      assert(schedShort.nextEvent.adjustmentReason === 'Siesta corta', 'Short nap records adjustment reason');
+      assert(schedLong.nextEvent.wakeWindowMin > schedNorm.nextEvent.wakeWindowMin, 'Long 120m nap extends next wake window');
+      assert(schedLong.nextEvent.adjustmentReason === 'Siesta larga', 'Long nap records adjustment reason');
+
+      // 4. Adaptive learning from 10 days of short-WW vs long-WW logs
+      var nowMs = E.timeStringToMs(dayKey, '10:00');
+      var shortLearnerEntries = [];
+      var longLearnerEntries = [];
+      for (var d = 10; d >= 1; d--) {
+        var dk = E.addDaysToKey(dayKey, -d);
+        var w = E.timeStringToMs(dk, '07:00');
+        shortLearnerEntries.push({ id: 'sw' + d, type: 'wake', startMs: w, endMs: null });
+        shortLearnerEntries.push({ id: 'sn1' + d, type: 'nap', startMs: w + 95 * E.MIN_MS, endMs: w + 150 * E.MIN_MS });
+        shortLearnerEntries.push({ id: 'sn2' + d, type: 'nap', startMs: w + 260 * E.MIN_MS, endMs: w + 320 * E.MIN_MS });
+
+        longLearnerEntries.push({ id: 'lw' + d, type: 'wake', startMs: w, endMs: null });
+        longLearnerEntries.push({ id: 'ln1' + d, type: 'nap', startMs: w + 175 * E.MIN_MS, endMs: w + 235 * E.MIN_MS });
+        longLearnerEntries.push({ id: 'ln2' + d, type: 'nap', startMs: w + 425 * E.MIN_MS, endMs: w + 490 * E.MIN_MS });
+      }
+      var learnedShort = E.learnFromHistory(shortLearnerEntries, birth6m, nowMs);
+      var learnedLong = E.learnFromHistory(longLearnerEntries, birth6m, nowMs);
+      assert(learnedShort.wakeWindows[0] < learnedLong.wakeWindows[0], 'Adaptive learning shifts WW0 lower for short-WW baby vs long-WW baby');
+      assert(learnedShort.confidence === 'high', '10 days of logs yield high confidence');
+
+      // 5. Overtime active nap projects end into the future
+      var activeStart = E.timeStringToMs(dayKey, '09:00');
+      var overtimeNow = activeStart + 130 * E.MIN_MS; // running 130m, well past expected ~65m
+      var activeState = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: { id: 'act1', type: 'nap', startMs: activeStart },
+        entries: [{ id: 'w1', type: 'wake', startMs: wakeMs, endMs: null }]
+      };
+      var schedActive = E.predictDaySchedule(dayKey, activeState, overtimeNow);
+      var activeItem = schedActive.timeline.filter(function (x) { return x.status === 'active'; })[0];
+      var nextPredAfterActive = schedActive.timeline.filter(function (x) { return x.kind === 'nap' && x.status === 'predicted'; })[0];
+      assert(activeItem && activeItem.projectedEndMs > overtimeNow, 'Overtime active nap projects end into future');
+      assert(nextPredAfterActive && nextPredAfterActive.startMs > overtimeNow, 'Next predicted nap after overtime active nap is in future');
+
+      // 6. Late-day bedtime protection / bridge nap
+      var lateWakeState = {
+        profile: { birthDate: birth6m, defaultWakeTime: '07:00', targetBedtime: '20:00', targetNaps: null },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'w1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'n1', type: 'nap', startMs: E.timeStringToMs(dayKey, '09:30'), endMs: E.timeStringToMs(dayKey, '11:30') },
+          { id: 'n2', type: 'nap', startMs: E.timeStringToMs(dayKey, '14:15'), endMs: E.timeStringToMs(dayKey, '16:15') }
+        ]
+      };
+      var schedLate = E.predictDaySchedule(dayKey, lateWakeState, E.timeStringToMs(dayKey, '16:30'));
+      var predNapsLate = schedLate.timeline.filter(function (x) { return x.kind === 'nap' && x.status === 'predicted'; });
+      assert(predNapsLate.length === 0 || predNapsLate[0].isBridgeNap === true, 'Bedtime protection drops unnecessary late 3rd nap or converts to bridge nap');
+
+      // 7. Manual nap count override (1..5) produces exact number of nap slots
+      for (var k = 1; k <= 5; k++) {
+        var ovState = {
+          profile: { birthDate: birth6m, defaultWakeTime: '07:00', targetBedtime: '21:30', targetNaps: null },
+          dayNapOverrides: { '2026-12-13': k },
+          activeSession: null,
+          entries: [{ id: 'w1', type: 'wake', startMs: wakeMs, endMs: null }]
+        };
+        var ovSched = E.predictDaySchedule(dayKey, ovState, wakeMs + 30 * E.MIN_MS);
+        var napSlots = ovSched.timeline.filter(function (x) { return x.kind === 'nap'; });
+        assert(napSlots.length === k, 'Manual override k=' + k + ' produces ' + k + ' nap slots (got ' + napSlots.length + ')');
+      }
+
+      // 8. Local date key boundary & overnight night-sleep anchoring next morning wake
+      var lateNightDate = new Date(2026, 11, 12, 23, 55, 0);
+      assert(E.toLocalDateKey(lateNightDate) === '2026-12-12', 'toLocalDateKey uses local calendar date at 23:55');
+      var nightStart = E.timeStringToMs('2026-12-12', '20:10');
+      var nightEnd = E.timeStringToMs('2026-12-13', '06:48');
+      var nightAnchorSched = E.predictDaySchedule('2026-12-13', {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [{ id: 'night1', type: 'night', startMs: nightStart, endMs: nightEnd }]
+      }, nightEnd + 30 * E.MIN_MS);
+      assert(nightAnchorSched.wakeIsEstimated === false && nightAnchorSched.timeline[0].timeMs === nightEnd, 'Overnight night sleep end anchors next day morning wake');
+
+      // 9. Storage persistence, active timer survival, overlap detection, delete+undo, JSON export/import
+      S.resetAll();
+      S.updateProfile({ name: 'Sofía', birthDate: birth6m });
+      var stTime = E.timeStringToMs(dayKey, '10:00');
+      S.startSession('nap', stTime);
+      var reloaded = S.load();
+      assert(reloaded.activeSession && reloaded.activeSession.startMs === stTime, 'Active timer survives reload via localStorage');
+      S.stopSession(stTime + 45 * E.MIN_MS, { place: 'Cuna', quality: 'Tranquila' });
+      var afterStop = S.load();
+      assert(afterStop.activeSession === null && afterStop.entries.length === 1, 'Stopping session stores entry and clears activeSession');
+      var overlaps = S.findOverlaps(stTime + 15 * E.MIN_MS, stTime + 60 * E.MIN_MS, null);
+      assert(overlaps.length === 1, 'Overlap detection catches intersecting nap');
+      var idToDelete = afterStop.entries[0].id;
+      S.deleteEntry(idToDelete);
+      assert(S.load().entries.length === 0 && S.canUndo(), 'Delete removes entry and enables undo');
+      S.undoDelete();
+      assert(S.load().entries.length === 1, 'Undo restores deleted entry');
+      var exported = S.exportJSON();
+      S.resetAll();
+      assert(S.load().entries.length === 0, 'Reset clears entries');
+      S.importJSON(exported);
+      assert(S.load().entries.length === 1 && S.load().profile.name === 'Sofía', 'JSON export/import round-trip preserves profile & entries');
+
+      // 10. Sleep Need Offset calibration (-20 vs 0 vs +20)
+      var calLow = E.learnFromHistory([], birth6m, nowMs, 3, -20);
+      var calMid = E.learnFromHistory([], birth6m, nowMs, 3, 0);
+      var calHigh = E.learnFromHistory([], birth6m, nowMs, 3, 20);
+      assert(calLow.wakeWindows[0] === calMid.wakeWindows[0] - 20 && calHigh.wakeWindows[0] === calMid.wakeWindows[0] + 20, 'sleepNeedOffsetMin shifts wake windows by -20 / +20m');
+
+      // 11. Early morning wake protection ("Protección madrugón")
+      var earlyWakeMs = E.timeStringToMs(dayKey, '05:45');
+      var madrugonSched = E.predictDaySchedule(dayKey, {
+        profile: { birthDate: birth6m, defaultWakeTime: '07:15', targetBedtime: '20:00', targetNaps: 3, sleepNeedOffsetMin: 0 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [{ id: 'ew1', type: 'wake', startMs: earlyWakeMs, endMs: null }]
+      }, earlyWakeMs + 30 * E.MIN_MS);
+      assert(madrugonSched.nextEvent.adjustmentReason === 'Protección madrugón' && madrugonSched.nextEvent.adjustmentMin > 0, 'Early 05:45 wake triggers Protección madrugón stretch');
+
+      // 12. Cumulative daytime sleep debt ("Deuda de sueño hoy" + sleepDebtAlert)
+      var debtState = {
+        profile: { birthDate: birth6m, defaultWakeTime: '07:00', targetBedtime: '20:00', targetNaps: 3, sleepNeedOffsetMin: 0 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'dw1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'dn1', type: 'nap', startMs: E.timeStringToMs(dayKey, '09:00'), endMs: E.timeStringToMs(dayKey, '09:28') },
+          { id: 'dn2', type: 'nap', startMs: E.timeStringToMs(dayKey, '11:30'), endMs: E.timeStringToMs(dayKey, '11:58') }
+        ]
+      };
+      var debtSched = E.predictDaySchedule(dayKey, debtState, E.timeStringToMs(dayKey, '12:15'));
+      assert(debtSched.sleepDebtAlert && debtSched.sleepDebtAlert.deficitMin >= 35, 'Two 28m naps trigger sleepDebtAlert');
+      assert(debtSched.nextEvent.adjustmentReason && debtSched.nextEvent.adjustmentReason.indexOf('Deuda de sueño hoy') !== -1, 'Sleep debt adjusts next wake window reason');
+
+      // 13. Nap Transition Detector (3->2 transition vs stable)
+      var transEntries = [];
+      var stableEntries = [];
+      for (var td = 7; td >= 1; td--) {
+        var tdk = E.addDaysToKey(dayKey, -td);
+        var tw = E.timeStringToMs(tdk, '07:00');
+        transEntries.push({ id: 'tw' + td, type: 'wake', startMs: tw, endMs: null });
+        transEntries.push({ id: 'tn1_' + td, type: 'nap', startMs: tw + 185 * E.MIN_MS, endMs: tw + 265 * E.MIN_MS });
+        transEntries.push({ id: 'tn2_' + td, type: 'nap', startMs: tw + 465 * E.MIN_MS, endMs: tw + 545 * E.MIN_MS });
+        transEntries.push({ id: 'tb_' + td, type: 'night', startMs: tw + 775 * E.MIN_MS, endMs: tw + 1440 * E.MIN_MS });
+
+        stableEntries.push({ id: 'sw' + td, type: 'wake', startMs: tw, endMs: null });
+        stableEntries.push({ id: 'sn1_' + td, type: 'nap', startMs: tw + 130 * E.MIN_MS, endMs: tw + 195 * E.MIN_MS });
+        stableEntries.push({ id: 'sn2_' + td, type: 'nap', startMs: tw + 335 * E.MIN_MS, endMs: tw + 410 * E.MIN_MS });
+        stableEntries.push({ id: 'sn3_' + td, type: 'nap', startMs: tw + 555 * E.MIN_MS, endMs: tw + 600 * E.MIN_MS });
+        stableEntries.push({ id: 'sb_' + td, type: 'night', startMs: tw + 765 * E.MIN_MS, endMs: tw + 1440 * E.MIN_MS });
+      }
+      var transRes = E.detectNapTransition(transEntries, birth6m, nowMs, '20:00');
+      var stableRes = E.detectNapTransition(stableEntries, birth6m, nowMs, '20:00');
+      assert(transRes.status === 'transition' && transRes.fromNaps === 3 && transRes.toNaps === 2, 'Transition detector detects 3->2 transition');
+      assert(stableRes.status === 'stable', 'Transition detector returns stable for normal 3-nap logs');
+
+      // 14. SiestaSync mergeStates, tombstones, pairing & snapshot links
+      var Y = window.SiestaSync;
+      var loc = {
+        version: 2,
+        profile: { name: 'Leo', birthDate: birth6m },
+        profileUpdatedAt: 1000,
+        dayNapOverrides: {},
+        activeSession: { id: 'a1', type: 'nap', startMs: 5000 },
+        activeUpdatedAt: 5000,
+        deletedIds: { 'del_1': 9000 },
+        entries: [
+          { id: 'e_keep', type: 'nap', startMs: 1000, endMs: 2000, updatedAt: 1000 },
+          { id: 'e_old', type: 'nap', startMs: 3000, endMs: 4000, updatedAt: 1000 }
+        ]
+      };
+      var rem = {
+        version: 2,
+        profile: { name: 'Leo', birthDate: birth6m },
+        profileUpdatedAt: 2000,
+        dayNapOverrides: {},
+        activeSession: { id: 'a2', type: 'nap', startMs: 6000 },
+        activeUpdatedAt: 7000,
+        deletedIds: {},
+        entries: [
+          { id: 'del_1', type: 'nap', startMs: 2500, endMs: 3000, updatedAt: 5000 },
+          { id: 'e_old', type: 'nap', startMs: 3000, endMs: 4500, updatedAt: 6000 },
+          { id: 'e_new', type: 'wake', startMs: 8000, endMs: null, updatedAt: 8000 }
+        ]
+      };
+      var merged = Y.mergeStates(loc, rem);
+      assert(merged.entries.length === 3, 'mergeStates keeps 3 entries and omits tombstoned del_1');
+      assert(merged.entries.filter(function (x) { return x.id === 'e_old'; })[0].endMs === 4500, 'mergeStates picks newer updatedAt for e_old');
+      assert(merged.activeSession && merged.activeSession.id === 'a2', 'mergeStates picks newer activeSession by activeUpdatedAt');
+
+      var pairTok = Y.encodePairingConfig({ supabaseUrl: 'https://abc.supabase.co/', supabaseKey: 'anon123', familyCode: 'luna-42' });
+      var pairDec = Y.decodePairingConfig(pairTok);
+      assert(pairDec.supabaseUrl === 'https://abc.supabase.co' && pairDec.familyCode === 'LUNA-42', 'Pairing token round-trip works');
+
+      var snapTok = Y.encodeSnapshotLink({ profile: { name: 'Sofía', birthDate: birth6m }, entries: [{ id: 's1', type: 'wake', startMs: Date.now() }] });
+      var snapDec = Y.decodeSnapshotLink(snapTok);
+      assert(snapDec.profile.name === 'Sofía' && snapDec.entries.length === 1, 'Snapshot share token round-trip preserves UTF-8');
+
+      // 15. SiestaNoise API transitions
+      var N = window.SiestaNoise;
+      assert(N && typeof N.toggle === 'function', 'SiestaNoise API is attached');
+      N.start('brown', 0.6);
+      assert(N.getState().playing === true && N.getState().type === 'brown', 'SiestaNoise start sets playing & type');
+      N.setType('shush');
+      N.setVolume(0.3);
+      assert(N.getState().type === 'shush' && Math.abs(N.getState().volume - 0.3) < 0.01, 'SiestaNoise setType & setVolume update state');
+      N.stop();
+      assert(N.getState().playing === false, 'SiestaNoise stop clears playing');
+
+      // 16. Baby Daybook Importer (EN CSV, ES semicolon CSV, Report text, JSON, 30d filter, dedupe, SQLite)
+      var I = window.SiestaImporter;
+      var refNow = E.timeStringToMs('2026-12-13', '19:00');
+      var csvEn = [
+        'Type,Start,End,Duration,Notes',
+        'Sleep,2026-12-11 09:15 AM,2026-12-11 10:30 AM,01:15:00,Cuna',
+        'Breastfeeding,2026-12-11 11:00 AM,2026-12-11 11:20 AM,00:20:00,',
+        'Diaper,2026-12-11 11:30 AM,2026-12-11 11:32 AM,,Wet',
+        'Sleep,2026-12-11 20:10,2026-12-12 06:55,10:45:00,Noche',
+        'Sleep,2026-10-15 09:00,2026-10-15 10:00,01:00:00,Old'
+      ].join('\n');
+      var resEn = I.parseBabyDaybook(csvEn, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      assert(resEn.format === 'CSV' && resEn.entries.length === 2, 'EN CSV imports 2 recent sleep entries and excludes 59d old row');
+      assert(resEn.ignoredNonSleep === 2 && resEn.ignoredOutOfRange === 1, 'EN CSV counts 2 non-sleep ignored and 1 out-of-range');
+      assert(resEn.napCount === 1 && resEn.nightCount === 1, 'EN CSV classifies daytime nap vs overnight night sleep');
+
+      var csvEs = [
+        'Actividad;Fecha;Inicio;Fin;Notas',
+        'Siesta;12/12/2026;09:20;10:05;En brazos',
+        'Pañal;12/12/2026;10:15;10:16;',
+        'Dormir;12/12/2026;20:30;07:10;'
+      ].join('\n');
+      var resEs = I.parseBabyDaybook(csvEs, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      assert(resEs.format === 'CSV' && resEs.entries.length === 2 && resEs.ignoredNonSleep === 1, 'ES semicolon CSV with separate Fecha/Inicio/Fin works');
+      assert(resEs.entries[0].type === 'nap' && resEs.entries[1].type === 'night', 'ES CSV classifies Siesta as nap and overnight Dormir as night');
+
+      var txtRep = [
+        '12 dic 2026',
+        'Dormir 09:10 - 10:25',
+        'Pañal 10:30 - 10:32',
+        'Biberón 11:00 - 11:15',
+        'Siesta 14:00 - 15:15'
+      ].join('\n');
+      var resTxt = I.parseBabyDaybook(txtRep, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      assert(resTxt.format === 'Texto' && resTxt.entries.length === 2 && resTxt.ignoredNonSleep === 2, 'Report text parser extracts sleep ranges under Spanish dates');
+
+      var jsonExport = JSON.stringify([
+        { activity: 'Sleeping', start: '2026-12-10T13:15:00', end: '2026-12-10T14:45:00' },
+        { activity: 'Bottle', start: '2026-12-10T15:00:00', end: '2026-12-10T15:15:00' }
+      ]);
+      var resJson = I.parseBabyDaybook(jsonExport, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      assert(resJson.format === 'JSON' && resJson.entries.length === 1 && resJson.entries[0].type === 'nap', 'JSON export parser extracts sleep entry');
+
+      // Deduplication via importParsedEntries
+      S.resetAll();
+      S.updateProfile({ birthDate: birth6m });
+      var firstImp = I.importParsedEntries(resEn.entries);
+      var secondImp = I.importParsedEntries(resEn.entries);
+      assert(firstImp.added === 2 && secondImp.added === 0 && secondImp.skippedDuplicates === 2, 'importParsedEntries deduplicates repeated imports');
+
+      // SQLite magic header detection
+      var sqliteBuf = new Uint8Array(16);
+      var magic = 'SQLite format 3';
+      for (var mi = 0; mi < magic.length; mi++) sqliteBuf[mi] = magic.charCodeAt(mi);
+      assert(I.isSQLiteHeader(sqliteBuf.buffer) === true, 'isSQLiteHeader detects SQLite 3 binary files');
+
+      // 17. Pure-JS SQLite 3 binary reader + Baby Daybook .db import
+      function buildSqliteTestDb(pageSize, pagesSpec) {
+        var totalPages = pagesSpec.length;
+        var buf = new Uint8Array(pageSize * totalPages);
+        var magicStr = 'SQLite format 3\0';
+        for (var i = 0; i < magicStr.length; i++) buf[i] = magicStr.charCodeAt(i);
+        buf[16] = (pageSize >> 8) & 0xff;
+        buf[17] = pageSize & 0xff;
+        buf[18] = 1; buf[19] = 1;
+        buf[20] = 0; // reserved
+        buf[21] = 64; buf[22] = 32; buf[23] = 32;
+        buf[56] = 0; buf[57] = 0; buf[58] = 0; buf[59] = 1; // UTF-8
+
+        function encVarint(val) {
+          var tmp = [];
+          var v = val;
+          if (v === 0) return [0];
+          while (v > 0) {
+            tmp.push(v % 128);
+            v = Math.floor(v / 128);
+          }
+          var out = [];
+          for (var k = tmp.length - 1; k >= 0; k--) {
+            out.push(k > 0 ? (tmp[k] | 0x80) : tmp[k]);
+          }
+          return out;
+        }
+
+        function encRecord(fields) {
+          var hdr = [];
+          var data = [];
+          for (var f = 0; f < fields.length; f++) {
+            var val = fields[f];
+            if (val === null || val === undefined) {
+              hdr = hdr.concat(encVarint(0));
+            } else if (typeof val === 'number') {
+              if (val === 0) {
+                hdr = hdr.concat(encVarint(8));
+              } else if (val === 1) {
+                hdr = hdr.concat(encVarint(9));
+              } else if (val >= -128 && val <= 127) {
+                hdr = hdr.concat(encVarint(1));
+                data.push(val & 0xff);
+              } else if (val >= -2147483648 && val <= 2147483647) {
+                hdr = hdr.concat(encVarint(4));
+                data.push((val >> 24) & 0xff, (val >> 16) & 0xff, (val >> 8) & 0xff, val & 0xff);
+              } else {
+                hdr = hdr.concat(encVarint(6));
+                var hi = Math.floor(val / 4294967296);
+                var lo = val >>> 0;
+                data.push((hi >> 24) & 0xff, (hi >> 16) & 0xff, (hi >> 8) & 0xff, hi & 0xff);
+                data.push((lo >> 24) & 0xff, (lo >> 16) & 0xff, (lo >> 8) & 0xff, lo & 0xff);
+              }
+            } else {
+              var bytes = new TextEncoder().encode(String(val));
+              hdr = hdr.concat(encVarint(bytes.length * 2 + 13));
+              for (var b = 0; b < bytes.length; b++) data.push(bytes[b]);
+            }
+          }
+          var hdrSize = hdr.length + 1;
+          if (hdrSize >= 128) hdrSize += 1;
+          var fullHdr = encVarint(hdrSize).concat(hdr);
+          return fullHdr.concat(data);
+        }
+
+        for (var pIdx = 0; pIdx < pagesSpec.length; pIdx++) {
+          var spec = pagesSpec[pIdx];
+          var pageNo = pIdx + 1;
+          var pageBase = pIdx * pageSize;
+          var hdrOff = pageNo === 1 ? pageBase + 100 : pageBase;
+          var writePos = pageBase + pageSize;
+
+          if (spec.kind === 'leaf') {
+            var cells = spec.rows;
+            buf[hdrOff] = 0x0d;
+            buf[hdrOff + 3] = (cells.length >> 8) & 0xff;
+            buf[hdrOff + 4] = cells.length & 0xff;
+            var ptrOff = hdrOff + 8;
+
+            for (var c = 0; c < cells.length; c++) {
+              var payload = encRecord(cells[c].values);
+              var cellBytes = encVarint(payload.length).concat(encVarint(cells[c].rowid)).concat(payload);
+              writePos -= cellBytes.length;
+              for (var x = 0; x < cellBytes.length; x++) buf[writePos + x] = cellBytes[x];
+              var relOff = writePos - pageBase;
+              buf[ptrOff + c * 2] = (relOff >> 8) & 0xff;
+              buf[ptrOff + c * 2 + 1] = relOff & 0xff;
+            }
+          } else if (spec.kind === 'interior') {
+            var children = spec.leftChildren;
+            buf[hdrOff] = 0x05;
+            buf[hdrOff + 3] = (children.length >> 8) & 0xff;
+            buf[hdrOff + 4] = children.length & 0xff;
+            buf[hdrOff + 8] = (spec.rightChild >> 24) & 0xff;
+            buf[hdrOff + 9] = (spec.rightChild >> 16) & 0xff;
+            buf[hdrOff + 10] = (spec.rightChild >> 8) & 0xff;
+            buf[hdrOff + 11] = spec.rightChild & 0xff;
+            var ptrOffI = hdrOff + 12;
+
+            for (var ci = 0; ci < children.length; ci++) {
+              var ch = children[ci];
+              var keyV = encVarint(ch.key);
+              var cellI = [
+                (ch.page >> 24) & 0xff, (ch.page >> 16) & 0xff, (ch.page >> 8) & 0xff, ch.page & 0xff
+              ].concat(keyV);
+              writePos -= cellI.length;
+              for (var xi = 0; xi < cellI.length; xi++) buf[writePos + xi] = cellI[xi];
+              var relI = writePos - pageBase;
+              buf[ptrOffI + ci * 2] = (relI >> 8) & 0xff;
+              buf[ptrOffI + ci * 2 + 1] = relI & 0xff;
+            }
+          }
+        }
+        return buf.buffer;
+      }
+
+      var dbBuf1 = buildSqliteTestDb(4096, [
+        // Page 1: sqlite_master
+        {
+          kind: 'leaf',
+          rows: [
+            { rowid: 1, values: ['table', 'children', 'children', 2, 'CREATE TABLE children (id INTEGER PRIMARY KEY, name TEXT, birth_date TEXT)'] },
+            { rowid: 2, values: ['table', 'daily_actions', 'daily_actions', 3, 'CREATE TABLE daily_actions (id INTEGER PRIMARY KEY, type TEXT, start_millis INTEGER, end_millis INTEGER, deleted INTEGER, note TEXT)'] }
+          ]
+        },
+        // Page 2: children
+        {
+          kind: 'leaf',
+          rows: [
+            { rowid: 1, values: [null, 'Mateo', '2026-05-15'] }
+          ]
+        },
+        // Page 3: daily_actions (interior B-Tree pointing to leaf pages 4 & 5)
+        {
+          kind: 'interior',
+          leftChildren: [{ page: 4, key: 2 }],
+          rightChild: 5
+        },
+        // Page 4: leaf 1 (sleep + diaper + deleted sleep)
+        {
+          kind: 'leaf',
+          rows: [
+            { rowid: 1, values: [null, 'sleeping', E.timeStringToMs('2026-12-11', '09:15'), E.timeStringToMs('2026-12-11', '10:40'), 0, 'Cuna'] },
+            { rowid: 2, values: [null, 'diaper', E.timeStringToMs('2026-12-11', '11:00'), E.timeStringToMs('2026-12-11', '11:02'), 0, ''] }
+          ]
+        },
+        // Page 5: leaf 2 (overnight sleep + deleted sleep + old 50d sleep)
+        {
+          kind: 'leaf',
+          rows: [
+            { rowid: 3, values: [null, 'sleeping', E.timeStringToMs('2026-12-11', '20:15'), E.timeStringToMs('2026-12-12', '06:50'), 0, 'Noche'] },
+            { rowid: 4, values: [null, 'sleeping', E.timeStringToMs('2026-12-12', '13:00'), E.timeStringToMs('2026-12-12', '14:00'), 1, 'Borrado'] },
+            { rowid: 5, values: [null, 'sleeping', E.timeStringToMs('2026-10-20', '09:00'), E.timeStringToMs('2026-10-20', '10:00'), 0, 'Antigua'] }
+          ]
+        }
+      ]);
+
+      var rawDb = window.SiestaSQLite.readDatabase(dbBuf1);
+      assert(rawDb.tables.children.rows[0].id === 1 && rawDb.tables.children.rows[0].name === 'Mateo', 'SQLite reader extracts INTEGER PRIMARY KEY rowid and UTF-8 columns');
+      assert(rawDb.tables.daily_actions.rows.length === 5, 'SQLite interior+leaf B-Tree traversal reads all 5 rows');
+
+      var dbImport = I.parseBabyDaybookSQLite(dbBuf1, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      assert(dbImport.format === 'SQLite (.db)' && dbImport.entries.length === 2, 'SQLite Baby Daybook parser imports 2 non-deleted recent sleeps');
+      assert(dbImport.napCount === 1 && dbImport.nightCount === 1, 'SQLite parser classifies daytime nap and overnight night sleep');
+      assert(dbImport.ignoredNonSleep === 1 && dbImport.ignoredOutOfRange === 1, 'SQLite parser ignores diaper and 50d old row');
+      assert(dbImport.dbMeta.babyInfo.name === 'Mateo' && dbImport.dbMeta.babyInfo.birthDate === '2026-05-15', 'SQLite parser extracts baby name and birthDate');
+
+      // Numeric type codes fallback (type = 3 for sleep, type = 1 for diaper)
+      var dbBufNum = buildSqliteTestDb(4096, [
+        {
+          kind: 'leaf',
+          rows: [
+            { rowid: 1, values: ['table', 'activities', 'activities', 2, 'CREATE TABLE activities (id INTEGER PRIMARY KEY, type INTEGER, start_millis INTEGER, end_millis INTEGER)'] }
+          ]
+        },
+        {
+          kind: 'leaf',
+          rows: [
+            { rowid: 1, values: [null, 3, E.timeStringToMs('2026-12-12', '09:00'), E.timeStringToMs('2026-12-12', '10:20')] },
+            { rowid: 2, values: [null, 1, E.timeStringToMs('2026-12-12', '11:00'), E.timeStringToMs('2026-12-12', '11:10')] }
+          ]
+        }
+      ]);
+      var numAuto = I.parseBabyDaybookSQLite(dbBufNum, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      var numPicked = I.parseBabyDaybookSQLite(dbBufNum, { daysBack: 30, nowMs: refNow, existingEntries: [], forcedTypeFilter: '3' });
+      assert(numAuto.entries.length === 0 && numAuto.dbMeta.distinctTypes.length === 2, 'Unknown numeric type codes surface distinctTypes for manual pick');
+      assert(numPicked.entries.length === 1 && numPicked.entries[0].type === 'nap', 'forcedTypeFilter="3" imports numeric sleep row cleanly');
+
+      // 18. Post-midnight bedtime (00:15 on D+1 belongs to D) & schedule inference
+      var lateBedDay = '2026-12-10';
+      var lateWakeMs2 = E.timeStringToMs(lateBedDay, '09:00');
+      var lateNap1S = E.timeStringToMs(lateBedDay, '13:15');
+      var lateNap1E = E.timeStringToMs(lateBedDay, '14:25');
+      var lateBedStart = E.timeStringToMs('2026-12-11', '00:15');
+      var lateBedEnd = E.timeStringToMs('2026-12-11', '09:10');
+      var lateState = {
+        profile: { birthDate: '2025-12-20', defaultWakeTime: '09:00', targetBedtime: '23:15', targetNaps: 2 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'lw0', type: 'wake', startMs: lateWakeMs2, endMs: null },
+          { id: 'ln1', type: 'nap', startMs: lateNap1S, endMs: lateNap1E },
+          { id: 'lb0', type: 'night', startMs: lateBedStart, endMs: lateBedEnd }
+        ]
+      };
+      var lateSched = E.predictDaySchedule(lateBedDay, lateState, E.timeStringToMs(lateBedDay, '18:00'));
+      var lateBedItem = lateSched.timeline.filter(function (x) { return x.kind === 'bedtime'; })[0];
+      assert(lateBedItem && lateBedItem.status === 'completed' && lateBedItem.startMs === lateBedStart, 'Post-midnight 00:15 bedtime on D+1 matches day D');
+      var lateStats = E.computeStats(lateState.entries, 7, E.timeStringToMs('2026-12-13', '12:00'));
+      var rowD = lateStats.dayRows.filter(function (r) { return r.dayKey === lateBedDay; })[0];
+      assert(rowD && rowD.bedtimeMinOfDay > 1440, 'computeStats places 00:15 bedtime past 24h (>1440m) on day D');
+
+      var lateCsv = [
+        'Type,Start,End',
+        'Sleep,2026-12-09 23:00,2026-12-10 08:50',
+        'Sleep,2026-12-10 23:20,2026-12-11 09:00',
+        'Sleep,2026-12-12 00:10,2026-12-12 09:10'
+      ].join('\n');
+      var infRes = I.parseBabyDaybook(lateCsv, { daysBack: 30, nowMs: refNow, existingEntries: [] });
+      assert(infRes.inferredSchedule && infRes.inferredSchedule.defaultWakeTime === '09:00' && infRes.inferredSchedule.targetBedtime === '23:20', 'Importer infers 09:00 wake and 23:20 bedtime across midnight');
+
+      // 19. Physiological bedtime is never falsely clamped to 20:45 when waking late from Nap 2
+      var oliverBirth = '2025-11-20';
+      var oliverDay = '2026-12-13';
+      var oliverNow = E.timeStringToMs(oliverDay, '19:35');
+      var oliverEntries = [
+        { id: 'ow0', type: 'wake', startMs: E.timeStringToMs(oliverDay, '09:00'), endMs: null },
+        { id: 'on1', type: 'nap', startMs: E.timeStringToMs(oliverDay, '13:00'), endMs: E.timeStringToMs(oliverDay, '14:10') },
+        { id: 'on2', type: 'nap', startMs: E.timeStringToMs(oliverDay, '17:50'), endMs: E.timeStringToMs(oliverDay, '18:45') }
+      ];
+      var oliverSched = E.predictDaySchedule(oliverDay, {
+        profile: { birthDate: oliverBirth, defaultWakeTime: '07:15', targetBedtime: '20:00', targetNaps: null },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: oliverEntries
+      }, oliverNow);
+      assert(oliverSched.nextEvent && oliverSched.nextEvent.kind === 'bedtime' && oliverSched.nextEvent.idealMs >= E.timeStringToMs(oliverDay, '22:00'), '1yo waking from Nap 2 at 18:45 predicts bedtime >= 22:00 (not clamped to 20:45)');
+
+      // History with 5 days of ~23:00 bedtimes teaches typicalBedtimeMin ~ 1380
+      var histEntries = oliverEntries.slice();
+      for (var hd = 5; hd >= 1; hd--) {
+        var hdk = E.addDaysToKey(oliverDay, -hd);
+        var hNext = E.addDaysToKey(hdk, 1);
+        histEntries.push({
+          id: 'hn_' + hd,
+          type: 'night',
+          startMs: E.timeStringToMs(hdk, '23:00'),
+          endMs: E.timeStringToMs(hNext, '09:00')
+        });
+      }
+      var histLearned = E.learnFromHistory(histEntries, oliverBirth, oliverNow);
+      assert(histLearned.observedStats.typicalBedtimeMin === 1380 && histLearned.observedStats.typicalWakeMin === 540, 'learnFromHistory exposes typicalWakeMin (09:00) and typicalBedtimeMin (23:00)');
+
+      // 20. Quality-weighted adaptive learning (symmetry check)
+      var qEntriesHigh = [];
+      var qEntriesLow = [];
+      for (var qd = 10; qd >= 1; qd--) {
+        var qdk = E.addDaysToKey(dayKey, -qd);
+        var qw = E.timeStringToMs(qdk, '08:00');
+        var isEven = qd % 2 === 0;
+        // High case: 130m WW -> Inquieta 25m, 190m WW -> Tranquila 80m
+        qEntriesHigh.push({ id: 'qhw' + qd, type: 'wake', startMs: qw, endMs: null });
+        qEntriesHigh.push({
+          id: 'qhn' + qd,
+          type: 'nap',
+          startMs: qw + (isEven ? 190 : 130) * E.MIN_MS,
+          endMs: qw + ((isEven ? 190 : 130) + (isEven ? 80 : 25)) * E.MIN_MS,
+          quality: isEven ? 'Tranquila' : 'Inquieta'
+        });
+
+        // Low case: 130m WW -> Tranquila 80m, 190m WW -> Inquieta 25m
+        qEntriesLow.push({ id: 'qlw' + qd, type: 'wake', startMs: qw, endMs: null });
+        qEntriesLow.push({
+          id: 'qln' + qd,
+          type: 'nap',
+          startMs: qw + (isEven ? 130 : 190) * E.MIN_MS,
+          endMs: qw + ((isEven ? 130 : 190) + (isEven ? 80 : 25)) * E.MIN_MS,
+          quality: isEven ? 'Tranquila' : 'Inquieta'
+        });
+      }
+      var qLearnedHigh = E.learnFromHistory(qEntriesHigh, oliverBirth, oliverNow);
+      var qLearnedLow = E.learnFromHistory(qEntriesLow, oliverBirth, oliverNow);
+      assert(qLearnedHigh.observedStats.firstWW > 160 && qLearnedHigh.observedStats.goodNapCount === 5 && qLearnedHigh.observedStats.roughNapCount === 5, 'Quality-weighted WW shifts above 160m midpoint toward Tranquila naps');
+      assert(qLearnedLow.observedStats.firstWW < 160, 'Symmetric quality-weighted WW shifts below 160m midpoint toward Tranquila naps');
+
+      // Render summary
+      var passed = results.filter(function (r) { return r.ok; }).length;
+      var failed = results.length - passed;
+      document.getElementById('summary').innerHTML =
+        '<h2 class="' + (failed === 0 ? 'pass' : 'fail') + '" data-test-status="' + (failed === 0 ? 'ALL_PASS' : 'FAIL') + '">' +
+        passed + ' / ' + results.length + ' pruebas correctas (' + failed + ' fallos)</h2>';
+      document.getElementById('log').textContent = results.map(function (r) {
+        return (r.ok ? '[PASS] ' : '[FAIL] ') + r.name;
+      }).join('\n');
+    })();
+  </script>
+</body>
+</html>

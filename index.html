@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Siesta — Tracker de siestas</title>
+  <meta name="description" content="Tracker de siestas y ventanas de vigilia adaptativas para tu bebé.">
+  <meta name="theme-color" content="#0D1221">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Siesta">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('siesta_app_v1');
+        var theme = 'auto';
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.settings && parsed.settings.theme) theme = parsed.settings.theme;
+        }
+        if (location.search.indexOf('theme=oled') !== -1) theme = 'oled';
+        var resolved = theme;
+        if (theme === 'auto') {
+          resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        }
+        document.documentElement.setAttribute('data-theme', resolved);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="css/styles.css">
+  <script defer src="js/engine.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/charts.js"></script>
+  <script defer src="js/noise.js"></script>
+  <script defer src="js/sync.js"></script>
+  <script defer src="js/sqlite-reader.js"></script>
+  <script defer src="js/importer.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <div id="app" class="app-shell"></div>
+</body>
+</html>
