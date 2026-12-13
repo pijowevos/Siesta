@@ -697,32 +697,37 @@
           '<span class="panel-title">Sincronización en pareja (2 móviles)</span>' +
           '<span class="sync-badge ' + syncBadgeCls + '">' + esc(syncBadgeText) + '</span>' +
         '</div>' +
-        '<button type="button" class="btn-block" data-action="share-snapshot">📤 Compartir estado actual (enlace / WhatsApp)</button>' +
-        '<div class="panel-sub">Opcional: conecta una tabla gratuita de Supabase para sincronizar en tiempo real entre mamá y papá.</div>' +
+        '<div class="panel-sub">El servidor ya está conectado. Escribid el <strong>mismo código de familia</strong> en los dos móviles (o envía el enlace a tu pareja) para sincronizar automáticamente.</div>' +
         '<div class="field">' +
-          '<label for="sync-url">Supabase Project URL</label>' +
-          '<input id="sync-url" class="input" type="url" value="' + esc(sy.supabaseUrl || '') + '" placeholder="https://xyz.supabase.co">' +
-        '</div>' +
-        '<div class="field">' +
-          '<label for="sync-key">Supabase Anon Key</label>' +
-          '<input id="sync-key" class="input" type="password" value="' + esc(sy.supabaseKey || '') + '" placeholder="eyJhbGci...">' +
-        '</div>' +
-        '<div class="field">' +
-          '<label for="sync-code">Código de familia</label>' +
+          '<label for="sync-code">Código de familia (mín. 6 caracteres)</label>' +
           '<div class="row-2">' +
-            '<input id="sync-code" class="input" type="text" maxlength="24" value="' + esc(sy.familyCode || '') + '" placeholder="LUNA-482">' +
+            '<input id="sync-code" class="input" type="text" maxlength="24" value="' + esc(sy.familyCode || '') + '" placeholder="Ej. OLIVER-8421">' +
             '<button type="button" class="btn-block" data-action="gen-family-code">🎲 Generar</button>' +
           '</div>' +
         '</div>' +
         '<div class="row-2">' +
-          '<button type="button" class="btn-block primary" data-action="save-sync">Guardar y sincronizar</button>' +
+          '<button type="button" class="btn-block primary" data-action="save-sync">Conectar y sincronizar</button>' +
           '<button type="button" class="btn-block" data-action="copy-pair-link">🔗 Enlace pareja</button>' +
         '</div>' +
-        '<button type="button" class="btn-block" data-action="toggle-sql">' + (ui.showSql ? 'Ocultar SQL de tabla' : '📋 Ver SQL para crear la tabla en Supabase') + '</button>' +
-        (ui.showSql && Y
-          ? '<pre style="font-size:11px;overflow-x:auto;background:var(--bg-soft);padding:10px;border-radius:12px;margin:0">' + esc(Y.getSetupSQL()) + '</pre>' +
-            '<button type="button" class="btn-block" data-action="copy-sync-sql">Copiar SQL</button>'
-          : '') +
+        '<button type="button" class="btn-block" data-action="share-snapshot">📤 Compartir estado puntual (WhatsApp)</button>' +
+        '<details>' +
+          '<summary class="panel-sub" style="cursor:pointer">Servidor Supabase (ya configurado ✓)</summary>' +
+          '<div class="form-stack" style="margin-top:10px">' +
+            '<div class="field">' +
+              '<label for="sync-url">Supabase Project URL</label>' +
+              '<input id="sync-url" class="input" type="url" value="' + esc(sy.supabaseUrl || (Y && Y.DEFAULT_CONFIG ? Y.DEFAULT_CONFIG.supabaseUrl : '')) + '">' +
+            '</div>' +
+            '<div class="field">' +
+              '<label for="sync-key">Supabase Publishable / Anon Key</label>' +
+              '<input id="sync-key" class="input" type="password" value="' + esc(sy.supabaseKey || (Y && Y.DEFAULT_CONFIG ? Y.DEFAULT_CONFIG.supabaseKey : '')) + '">' +
+            '</div>' +
+            '<button type="button" class="btn-block" data-action="toggle-sql">' + (ui.showSql ? 'Ocultar SQL de tabla' : '📋 Ver SQL de la tabla') + '</button>' +
+            (ui.showSql && Y
+              ? '<pre style="font-size:11px;overflow-x:auto;background:var(--bg-soft);padding:10px;border-radius:12px;margin:0">' + esc(Y.getSetupSQL()) + '</pre>' +
+                '<button type="button" class="btn-block" data-action="copy-sync-sql">Copiar SQL</button>'
+              : '') +
+          '</div>' +
+        '</details>' +
         (sy.enabled ? '<button type="button" class="btn-block danger" data-action="disable-sync">Desactivar sincronización</button>' : '') +
       '</section>' +
       '<section class="card-panel form-stack">' +
@@ -1130,9 +1135,16 @@
       return;
     }
 
+    function getShareBaseUrl() {
+      if (global.location.protocol === 'file:' || global.location.hostname === 'appassets.androidplatform.net') {
+        return 'https://pijowevos.github.io/Siesta/';
+      }
+      return global.location.href.split('#')[0].split('?')[0];
+    }
+
     if (action === 'share-snapshot') {
       if (!Y) return;
-      var shareUrl = global.location.href.split('#')[0].split('?')[0] + '#share=' + Y.encodeSnapshotLink(state);
+      var shareUrl = getShareBaseUrl() + '#share=' + Y.encodeSnapshotLink(state);
       if (navigator.share) {
         navigator.share({ title: 'Siesta · Estado de ' + (state.profile.name || 'tu bebé'), url: shareUrl }).catch(function () {});
       } else if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1170,17 +1182,18 @@
       var uEl = document.getElementById('sync-url');
       var kEl = document.getElementById('sync-key');
       var cEl = document.getElementById('sync-code');
-      var uVal = uEl ? uEl.value.trim().replace(/\/+$/, '') : '';
-      var kVal = kEl ? kEl.value.trim() : '';
+      var defCfg = (Y && Y.DEFAULT_CONFIG) ? Y.DEFAULT_CONFIG : { supabaseUrl: '', supabaseKey: '' };
+      var uVal = (uEl && uEl.value.trim()) ? uEl.value.trim().replace(/\/+$/, '') : (state.sync && state.sync.supabaseUrl) || defCfg.supabaseUrl;
+      var kVal = (kEl && kEl.value.trim()) ? kEl.value.trim() : (state.sync && state.sync.supabaseKey) || defCfg.supabaseKey;
       var cVal = cEl ? cEl.value.trim().toUpperCase() : '';
-      if (!uVal || !kVal || !cVal) {
-        showToast('Completa URL, Anon Key y Código de familia', false);
+      if (!uVal || !kVal || cVal.length < 6) {
+        showToast('Introduce un código de familia (mínimo 6 caracteres)', false);
         return;
       }
       S.updateSync({ enabled: true, supabaseUrl: uVal, supabaseKey: kVal, familyCode: cVal });
       if (Y) {
         Y.syncNow().then(function (merged) {
-          showToast(merged ? 'Sincronizado correctamente' : 'Guardado, revisa la conexión o la tabla SQL', false);
+          showToast(merged ? 'Sincronizado correctamente' : 'Guardado, revisa la conexión', false);
           render();
         });
       }
@@ -1192,17 +1205,20 @@
       var uEl2 = document.getElementById('sync-url');
       var kEl2 = document.getElementById('sync-key');
       var cEl2 = document.getElementById('sync-code');
+      var defCfg2 = Y.DEFAULT_CONFIG || { supabaseUrl: '', supabaseKey: '' };
       var cfg = {
-        supabaseUrl: uEl2 ? uEl2.value.trim() : (state.sync && state.sync.supabaseUrl),
-        supabaseKey: kEl2 ? kEl2.value.trim() : (state.sync && state.sync.supabaseKey),
-        familyCode: cEl2 ? cEl2.value.trim() : (state.sync && state.sync.familyCode)
+        supabaseUrl: (uEl2 && uEl2.value.trim()) || (state.sync && state.sync.supabaseUrl) || defCfg2.supabaseUrl,
+        supabaseKey: (kEl2 && kEl2.value.trim()) || (state.sync && state.sync.supabaseKey) || defCfg2.supabaseKey,
+        familyCode: (cEl2 && cEl2.value.trim().toUpperCase()) || (state.sync && state.sync.familyCode) || ''
       };
-      if (!cfg.supabaseUrl || !cfg.supabaseKey || !cfg.familyCode) {
-        showToast('Primero completa los datos de sincronización', false);
+      if (!cfg.supabaseUrl || !cfg.supabaseKey || cfg.familyCode.length < 6) {
+        showToast('Escribe o genera primero un código de familia', false);
         return;
       }
-      var pairUrl = global.location.href.split('#')[0].split('?')[0] + '#sync=' + Y.encodePairingConfig(cfg);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
+      var pairUrl = getShareBaseUrl() + '#sync=' + Y.encodePairingConfig(cfg);
+      if (navigator.share) {
+        navigator.share({ title: 'Siesta · Enlace de pareja', url: pairUrl }).catch(function () {});
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(pairUrl).then(function () {
           showToast('Enlace de pareja copiado', false);
         });

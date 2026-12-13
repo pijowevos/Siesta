@@ -2,6 +2,10 @@
   'use strict';
 
   var TABLE_NAME = 'siesta_families';
+  var DEFAULT_CONFIG = {
+    supabaseUrl: 'https://gvleupnanmlnngxdtfxp.supabase.co',
+    supabaseKey: 'sb_publishable_vwfVjcaIfBjPHm59xq0e8Q_jeyB78gq'
+  };
   var pushTimer = null;
   var pollTimer = null;
   var onSyncUpdateCallback = null;
@@ -31,21 +35,29 @@
   }
 
   function generateFamilyCode() {
-    var words = ['LUNA', 'SOL', 'NUBE', 'ESTRELLA', 'BRISA', 'ALBA', 'SUEÑO', 'CUNA'];
-    var w = words[Math.floor(Math.random() * words.length)].replace('Ñ', 'N');
-    var num = Math.floor(100 + Math.random() * 900);
-    return w + '-' + num;
+    var words = ['LUNA', 'SOL', 'NUBE', 'ESTRELLA', 'BRISA', 'ALBA', 'CUNA', 'CIELO'];
+    var w1 = words[Math.floor(Math.random() * words.length)];
+    var w2 = words[Math.floor(Math.random() * words.length)];
+    var num = Math.floor(1000 + Math.random() * 9000);
+    return w1 + '-' + num + '-' + w2;
   }
 
   function getSetupSQL() {
     return (
       'create table if not exists public.' + TABLE_NAME + ' (\n' +
-      '  family_code text primary key,\n' +
+      '  family_code text primary key check (char_length(family_code) >= 6),\n' +
       '  payload jsonb not null,\n' +
       '  updated_at timestamptz not null default now()\n' +
       ');\n' +
       'alter table public.' + TABLE_NAME + ' enable row level security;\n' +
-      'create policy "family_access" on public.' + TABLE_NAME + ' for all using (true) with check (true);'
+      'grant select, insert, update on public.' + TABLE_NAME + ' to anon, authenticated;\n' +
+      'create policy "family_select_by_header" on public.' + TABLE_NAME + ' for select to anon, authenticated\n' +
+      '  using (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));\n' +
+      'create policy "family_insert_by_header" on public.' + TABLE_NAME + ' for insert to anon, authenticated\n' +
+      '  with check (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));\n' +
+      'create policy "family_update_by_header" on public.' + TABLE_NAME + ' for update to anon, authenticated\n' +
+      '  using (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'))\n' +
+      '  with check (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));'
     );
   }
 
@@ -171,11 +183,15 @@
   }
 
   function buildHeaders(syncCfg) {
-    return {
+    var h = {
       'Content-Type': 'application/json',
       'apikey': syncCfg.supabaseKey,
-      'Authorization': 'Bearer ' + syncCfg.supabaseKey
+      'x-family-code': syncCfg.familyCode
     };
+    if (syncCfg.supabaseKey && syncCfg.supabaseKey.indexOf('sb_publishable_') !== 0) {
+      h['Authorization'] = 'Bearer ' + syncCfg.supabaseKey;
+    }
+    return h;
   }
 
   function toSyncPayload(state) {
@@ -287,6 +303,7 @@
 
   global.SiestaSync = {
     TABLE_NAME: TABLE_NAME,
+    DEFAULT_CONFIG: DEFAULT_CONFIG,
     generateFamilyCode: generateFamilyCode,
     getSetupSQL: getSetupSQL,
     encodePairingConfig: encodePairingConfig,

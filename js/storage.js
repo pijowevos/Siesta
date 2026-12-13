@@ -34,8 +34,8 @@
       },
       sync: {
         enabled: false,
-        supabaseUrl: '',
-        supabaseKey: '',
+        supabaseUrl: 'https://gvleupnanmlnngxdtfxp.supabase.co',
+        supabaseKey: 'sb_publishable_vwfVjcaIfBjPHm59xq0e8Q_jeyB78gq',
         familyCode: '',
         lastSyncMs: null
       },
@@ -111,8 +111,10 @@
 
     if (raw.sync && typeof raw.sync === 'object') {
       base.sync.enabled = Boolean(raw.sync.enabled);
-      base.sync.supabaseUrl = typeof raw.sync.supabaseUrl === 'string' ? raw.sync.supabaseUrl.trim().replace(/\/+$/, '') : '';
-      base.sync.supabaseKey = typeof raw.sync.supabaseKey === 'string' ? raw.sync.supabaseKey.trim() : '';
+      var rUrl = typeof raw.sync.supabaseUrl === 'string' ? raw.sync.supabaseUrl.trim().replace(/\/+$/, '') : '';
+      var rKey = typeof raw.sync.supabaseKey === 'string' ? raw.sync.supabaseKey.trim() : '';
+      base.sync.supabaseUrl = rUrl || base.sync.supabaseUrl;
+      base.sync.supabaseKey = rKey || base.sync.supabaseKey;
       base.sync.familyCode = typeof raw.sync.familyCode === 'string' ? raw.sync.familyCode.trim().toUpperCase().slice(0, 24) : '';
       base.sync.lastSyncMs = isFinite(Number(raw.sync.lastSyncMs)) && Number(raw.sync.lastSyncMs) > 0 ? Number(raw.sync.lastSyncMs) : null;
     }
