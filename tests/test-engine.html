@@ -648,6 +648,81 @@
       var decBytes = SY.urlBase64ToUint8Array('AQIDBA');
       assert(decBytes.length === 4 && decBytes[0] === 1 && decBytes[3] === 4, 'urlBase64ToUint8Array decodes base64url bytes accurately');
 
+      // 22. Evening/bedtime window precision (no false inflation, daily wake pressure & smooth circadian pull)
+      var oneNapOutlierEntries = [];
+      for (var od = 6; od >= 1; od--) {
+        var odk = E.addDaysToKey(oliverDay, -od);
+        var onxt = E.addDaysToKey(odk, 1);
+        oneNapOutlierEntries.push({ id: 'ow_' + od, type: 'wake', startMs: E.timeStringToMs(odk, '09:00'), endMs: null });
+        oneNapOutlierEntries.push({ id: 'on_' + od, type: 'nap', startMs: E.timeStringToMs(odk, '13:00'), endMs: E.timeStringToMs(odk, '14:40') });
+        oneNapOutlierEntries.push({ id: 'og_' + od, type: 'night', startMs: E.timeStringToMs(odk, '20:20'), endMs: E.timeStringToMs(onxt, '08:45') });
+      }
+      var l1Nap = E.learnFromHistory(oneNapOutlierEntries, oliverBirth, oliverNow);
+      assert(l1Nap.observedStats.lastWW === null && l1Nap.wakeWindows[2] <= Math.round(l1Nap.baseline.wakeWindows[2] * 1.05), '1-nap days do not pollute 2-nap lastWW or inflate final bedtime window');
+
+      var longMorningOnly = [];
+      for (var lm = 6; lm >= 1; lm--) {
+        var lmdk = E.addDaysToKey(oliverDay, -lm);
+        var lmw = E.timeStringToMs(lmdk, '08:30');
+        longMorningOnly.push({ id: 'lmw_' + lm, type: 'wake', startMs: lmw, endMs: null });
+        longMorningOnly.push({ id: 'lmn1_' + lm, type: 'nap', startMs: lmw + 235 * E.MIN_MS, endMs: lmw + 305 * E.MIN_MS });
+        longMorningOnly.push({ id: 'lmn2_' + lm, type: 'nap', startMs: lmw + 550 * E.MIN_MS, endMs: lmw + 610 * E.MIN_MS });
+      }
+      var lLongMorn = E.learnFromHistory(longMorningOnly, oliverBirth, oliverNow);
+      assert(lLongMorn.wakeWindows[2] <= Math.round(lLongMorn.baseline.wakeWindows[2] * 1.05), 'Long morning/midday WWs without night logs do not inflate final bedtime window');
+
+      var shortEveEntries = [];
+      for (var se = 6; se >= 1; se--) {
+        var sedk = E.addDaysToKey(oliverDay, -se);
+        var senxt = E.addDaysToKey(sedk, 1);
+        var sew = E.timeStringToMs(sedk, '08:30');
+        var seN1E = sew + 280 * E.MIN_MS;
+        var seN2S = seN1E + 225 * E.MIN_MS;
+        var seN2E = seN2S + 65 * E.MIN_MS;
+        shortEveEntries.push({ id: 'sew_' + se, type: 'wake', startMs: sew, endMs: null });
+        shortEveEntries.push({ id: 'sen1_' + se, type: 'nap', startMs: sew + 210 * E.MIN_MS, endMs: seN1E });
+        shortEveEntries.push({ id: 'sen2_' + se, type: 'nap', startMs: seN2S, endMs: seN2E });
+        shortEveEntries.push({ id: 'seni_' + se, type: 'night', startMs: seN2E + 190 * E.MIN_MS, endMs: E.timeStringToMs(senxt, '08:30') });
+      }
+      var lShortEve = E.learnFromHistory(shortEveEntries, oliverBirth, oliverNow);
+      assert(lShortEve.wakeWindows[2] < lShortEve.wakeWindows[1], 'Shorter observed evening WW is respected instead of dragged upward (' + lShortEve.wakeWindows[2] + 'm < ' + lShortEve.wakeWindows[1] + 'm)');
+
+      // Cumulative daily wake pressure (same Nap 2 end 18:45, but high prior wake vs normal wake)
+      var normWakeDay = E.predictDaySchedule(oliverDay, {
+        profile: { birthDate: oliverBirth, defaultWakeTime: '09:00', targetBedtime: '23:00', targetNaps: 2 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'nwd_w', type: 'wake', startMs: E.timeStringToMs(oliverDay, '09:00'), endMs: null },
+          { id: 'nwd_n1', type: 'nap', startMs: E.timeStringToMs(oliverDay, '12:15'), endMs: E.timeStringToMs(oliverDay, '13:30') },
+          { id: 'nwd_n2', type: 'nap', startMs: E.timeStringToMs(oliverDay, '17:15'), endMs: E.timeStringToMs(oliverDay, '18:45') }
+        ]
+      }, oliverNow);
+      var highWakeDay = E.predictDaySchedule(oliverDay, {
+        profile: { birthDate: oliverBirth, defaultWakeTime: '08:00', targetBedtime: '23:00', targetNaps: 2 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'hwd_w', type: 'wake', startMs: E.timeStringToMs(oliverDay, '08:00'), endMs: null },
+          { id: 'hwd_n1', type: 'nap', startMs: E.timeStringToMs(oliverDay, '12:15'), endMs: E.timeStringToMs(oliverDay, '13:30') },
+          { id: 'hwd_n2', type: 'nap', startMs: E.timeStringToMs(oliverDay, '17:45'), endMs: E.timeStringToMs(oliverDay, '18:45') }
+        ]
+      }, oliverNow);
+      assert(highWakeDay.nextEvent.idealMs < normWakeDay.nextEvent.idealMs && (highWakeDay.nextEvent.adjustmentReason || '').indexOf('Vigilia acumulada hoy') !== -1, 'Cumulative daily wake excess pulls bedtime earlier with Vigilia acumulada hoy');
+
+      // Smooth circadian pull beyond 60m when trusted targetBedtime exists
+      var circLate = E.predictDaySchedule(oliverDay, {
+        profile: { birthDate: oliverBirth, defaultWakeTime: '08:30', targetBedtime: '22:00', targetNaps: 2 },
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'cl_w', type: 'wake', startMs: E.timeStringToMs(oliverDay, '08:30'), endMs: null },
+          { id: 'cl_n1', type: 'nap', startMs: E.timeStringToMs(oliverDay, '11:45'), endMs: E.timeStringToMs(oliverDay, '13:00') },
+          { id: 'cl_n2', type: 'nap', startMs: E.timeStringToMs(oliverDay, '16:35'), endMs: E.timeStringToMs(oliverDay, '19:15') }
+        ]
+      }, E.timeStringToMs(oliverDay, '19:30'));
+      assert(circLate.nextEvent.wakeWindowMin < normWakeDay.learned.wakeWindows[2], 'Trusted targetBedtime pulls bedtime earlier even when >60m past target');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

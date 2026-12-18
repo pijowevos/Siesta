@@ -160,8 +160,8 @@
     var weightSum = 0;
     for (var i = 0; i < slots; i++) {
       var frac = slots === 1 ? 0.5 : i / (slots - 1);
-      // 0.84 at start of day up to 1.16 before bedtime (0.90 to 1.10 for 1-nap)
-      var span = napCount <= 1 ? 0.10 : 0.16;
+      // 0.90 at start of day up to 1.10 before bedtime (0.94 to 1.06 for 1-nap)
+      var span = napCount <= 1 ? 0.06 : 0.10;
       var w = (1 - span) + frac * (2 * span);
       weights.push(w);
       weightSum += w;
@@ -412,10 +412,11 @@
         }
       }
 
-      if (night) {
+      if (night && naps.length >= baseline.napCount) {
         var lastNap = naps[naps.length - 1];
         var wwl = (night.startMs - lastNap.endMs) / MIN_MS;
-        if (wwl >= 25 && wwl <= baseMeanWW * 1.85) {
+        var maxLastWW = baseWWs[baseWWs.length - 1] * 1.38;
+        if (wwl >= 25 && wwl <= maxLastWW) {
           slotSamples.last.push({ val: wwl, weight: recencyWeight });
           slotSamples.all.push({ val: wwl, weight: recencyWeight });
           rawCount++;
@@ -428,33 +429,38 @@
     var midStat = weightedMean(slotSamples.middle);
     var lastStat = weightedMean(slotSamples.last);
     var napStat = weightedMean(napSamples);
+    var rawOverallRatio = allStat ? (allStat.mean / baseMeanWW) : 1;
 
     var learnedWWs = [];
     for (var idx = 0; idx < baseWWs.length; idx++) {
       var baseVal = baseWWs[idx];
       var slotType = idx === 0 ? 'first' : (idx === baseWWs.length - 1 ? 'last' : 'middle');
       var specificStat = slotType === 'first' ? firstStat : (slotType === 'last' ? lastStat : midStat);
+      var overallRatio = slotType === 'last' ? Math.min(1.03, rawOverallRatio) : rawOverallRatio;
 
       // Blend specific slot stat with overall tendency if slot has few samples
       var targetObs = baseVal;
       var effWeight = 0;
       if (specificStat && allStat) {
         var slotShare = clamp(specificStat.weightSum / (specificStat.weightSum + 3), 0, 1);
-        var overallRatio = allStat.mean / baseMeanWW;
         targetObs = lerp(baseVal * overallRatio, specificStat.mean, slotShare);
         effWeight = Math.min(0.70, (specificStat.weightSum + allStat.weightSum * 0.35) / (specificStat.weightSum + allStat.weightSum * 0.35 + 5));
       } else if (allStat) {
-        targetObs = baseVal * (allStat.mean / baseMeanWW);
+        targetObs = baseVal * overallRatio;
         effWeight = Math.min(0.55, allStat.weightSum / (allStat.weightSum + 6));
       }
 
       var blended = Math.round(lerp(baseVal, targetObs, effWeight)) + offsetMin;
-      learnedWWs.push(clamp(blended, Math.round(baseVal * 0.60), Math.round(baseVal * 1.55)));
+      var maxClamp = slotType === 'last' ? Math.round(baseVal * 1.25) : Math.round(baseVal * 1.55);
+      learnedWWs.push(clamp(blended, Math.round(baseVal * 0.60), maxClamp));
     }
 
-    // Ensure non-decreasing progressive tendency across day unless strong opposing evidence
+    // Ensure non-decreasing progressive tendency across naps, without forcing last bedtime window up against direct evidence
     for (var p = 1; p < learnedWWs.length; p++) {
-      if (learnedWWs[p] < learnedWWs[p - 1] - 10) {
+      var isLastSlot = p === learnedWWs.length - 1;
+      if (isLastSlot && lastStat && lastStat.weightSum >= 2) continue;
+      var dropTol = isLastSlot ? 20 : 10;
+      if (learnedWWs[p] < learnedWWs[p - 1] - dropTol) {
         learnedWWs[p] = Math.round((learnedWWs[p] + learnedWWs[p - 1]) / 2);
       }
     }
@@ -571,6 +577,10 @@
     )) ? active : null;
     var activeNightFromYesterday = (active && active.type === 'night' && isToday && !activeNightForDay) ? active : null;
 
+    var hasTrustedTargetBed = Boolean(
+      learned.observedStats.typicalBedtimeMin !== null ||
+      (profile.targetBedtime && profile.targetBedtime !== '20:00')
+    );
     var targetBedMs;
     if ((!profile.targetBedtime || profile.targetBedtime === '20:00') && learned.observedStats.typicalBedtimeMin !== null) {
       targetBedMs = parseLocalDateKey(dayKey).getTime() + learned.observedStats.typicalBedtimeMin * MIN_MS;
@@ -599,6 +609,8 @@
     var completedNapTotalMin = 0;
     var expectedCompletedNapMin = 0;
     var predictedNapTotalMin = 0;
+    var completedWakeMin = 0;
+    var expectedPriorWakeMin = 0;
 
     var totalSlots = Math.max(targetNaps, completedNaps.length + (activeNapForDay ? 1 : 0));
 
@@ -631,6 +643,8 @@
         var priorWW = Math.max(0, Math.round((nap.startMs - prevWakeMs) / MIN_MS));
         completedNapTotalMin += durMin;
         expectedCompletedNapMin += expectedDur;
+        completedWakeMin += priorWW;
+        expectedPriorWakeMin += baseWW;
         timeline.push({
           kind: 'nap',
           status: 'completed',
@@ -752,6 +766,9 @@
     // Bedtime prediction or logged night sleep
     var baseBedWW = learned.wakeWindows[learned.wakeWindows.length - 1];
     var bedAdj = computeNapPressureAdjustment(prevNapDurMin, baseBedWW);
+    if (bedAdj.adjMin > 10) {
+      bedAdj = { adjMin: 10, reason: bedAdj.reason };
+    }
     if (sleepDeficitMin >= 35) {
       var bedDebtAdj = -Math.round(Math.min(20, (sleepDeficitMin - 25) * 0.35));
       if (bedDebtAdj <= -4) {
@@ -761,11 +778,27 @@
         };
       }
     }
-    var effectiveBedWW = Math.max(45, baseBedWW + bedAdj.adjMin);
+    var wakeExcessMin = completedNaps.length >= 1 ? (completedWakeMin - expectedPriorWakeMin) : 0;
+    if (wakeExcessMin >= 20) {
+      var wakePressureAdj = -Math.round(Math.min(35, (wakeExcessMin - 10) * 0.45));
+      if (wakePressureAdj <= -4) {
+        bedAdj = {
+          adjMin: bedAdj.adjMin + wakePressureAdj,
+          reason: bedAdj.reason ? (bedAdj.reason + ' · Vigilia acumulada hoy') : 'Vigilia acumulada hoy'
+        };
+      }
+    }
+    var minSafeBedWW = Math.max(45, Math.round(baseBedWW * 0.72));
+    var effectiveBedWW = Math.max(minSafeBedWW, baseBedWW + bedAdj.adjMin);
     var rawBedMs = prevWakeMs + effectiveBedWW * MIN_MS;
     var diffToTargetMin = (targetBedMs - rawBedMs) / MIN_MS;
-    var circadianNudgeMin = Math.abs(diffToTargetMin) <= 60 ? clamp(Math.round(diffToTargetMin * 0.35), -20, 20) : 0;
-    var minBedMs = prevWakeMs + Math.max(45, Math.round(baseBedWW * 0.80)) * MIN_MS;
+    var circadianNudgeMin = 0;
+    if (diffToTargetMin < 0 && (hasTrustedTargetBed ? diffToTargetMin >= -150 : diffToTargetMin >= -60)) {
+      circadianNudgeMin = clamp(Math.round(diffToTargetMin * 0.35), -30, 0);
+    } else if (diffToTargetMin > 0 && diffToTargetMin <= 60) {
+      circadianNudgeMin = clamp(Math.round(diffToTargetMin * 0.30), 0, 15);
+    }
+    var minBedMs = prevWakeMs + minSafeBedWW * MIN_MS;
     var predictedBedMs = Math.max(minBedMs, rawBedMs + circadianNudgeMin * MIN_MS);
 
     var bedItem;
