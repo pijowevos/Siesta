@@ -245,7 +245,10 @@
       var lbl = (dispH < 10 ? '0' : '') + dispH + ':00';
       axisHtml += '<div class="scale-hour-lbl" style="top:' + topPx + 'px">' + lbl + '</div>';
       if (h < maxHour) {
+        var slotStartMs = dayStartMs + h * 3600000;
+        var slotEndMs = slotStartMs + 45 * E.MIN_MS;
         gridHtml += '<div class="scale-hour-line" style="top:' + topPx + 'px"></div>';
+        gridHtml += '<button type="button" class="scale-hour-hit" style="top:' + topPx + 'px;height:' + pxPerHour + 'px" data-action="open-modal-prefill" data-type="nap" data-start="' + slotStartMs + '" data-end="' + slotEndMs + '" aria-label="Registrar siesta a las ' + lbl + '"></button>';
       }
     }
 

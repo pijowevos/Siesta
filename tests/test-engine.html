@@ -782,6 +782,40 @@
       assert(SN.getState().timerMinutes === 30, 'SiestaNoise.setTimer sets sleep timer minutes cleanly');
       SN.setTimer(0);
 
+      // 25. Multi-baby CRUD, multi-baby Sync merge & Contextual Guidance
+      S.resetAll();
+      S.updateProfile({ name: 'Óliver', birthDate: oliverBirth });
+      S.addEntry({ type: 'nap', startMs: E.timeStringToMs(oliverDay, '10:00'), endMs: E.timeStringToMs(oliverDay, '11:00') });
+      var stFirst = S.load();
+      var firstId = stFirst.activeBabyId;
+      var stSecond = S.addBaby({ name: 'Sofía', birthDate: birth6m });
+      var secondId = stSecond.activeBabyId;
+      assert(firstId !== secondId && S.listBabies().length === 2 && stSecond.entries.length === 0 && stSecond.profile.name === 'Sofía', 'S.addBaby creates an isolated second baby profile');
+      S.addEntry({ type: 'nap', startMs: E.timeStringToMs(oliverDay, '09:30'), endMs: E.timeStringToMs(oliverDay, '10:15') });
+      var backFirst = S.switchBaby(firstId);
+      assert(backFirst.profile.name === 'Óliver' && backFirst.entries.length === 1 && backFirst.entries[0].startMs === E.timeStringToMs(oliverDay, '10:00'), 'S.switchBaby restores first baby entries without cross-talk');
+      var mergedMulti = SY.mergeStates(S.load(), {
+        activeBabyId: firstId,
+        babies: {
+          b_extra: {
+            id: 'b_extra',
+            profile: { name: 'Mateo', birthDate: birth6m },
+            profileUpdatedAt: Date.now(),
+            entries: [{ id: 'mx1', type: 'nap', startMs: E.timeStringToMs(oliverDay, '11:00'), endMs: E.timeStringToMs(oliverDay, '12:00'), updatedAt: Date.now() }]
+          }
+        }
+      });
+      assert(Object.keys(mergedMulti.babies).length === 3 && mergedMulti.babies.b_extra.profile.name === 'Mateo', 'SiestaSync.mergeStates merges multiple baby profiles cleanly');
+      var delBabyRes = S.deleteBaby(secondId);
+      assert(delBabyRes.ok === true && S.listBabies().length === 1 && S.load().deletedBabyIds[secondId] > 0, 'S.deleteBaby removes extra baby with tombstone');
+
+      var gEntriesShort = [];
+      for (var gs = 1; gs <= 3; gs++) {
+        gEntriesShort.push({ id: 'gs_' + gs, type: 'nap', startMs: E.timeStringToMs(dayKey, (9 + gs * 2) + ':00'), endMs: E.timeStringToMs(dayKey, (9 + gs * 2) + ':28') });
+      }
+      var gCards = E.computeGuidance(gEntriesShort, oliverBirth, E.timeStringToMs(dayKey, '18:00'), {});
+      assert(gCards.length >= 2 && gCards[0].title.indexOf('12 meses') !== -1 && gCards[1].title.indexOf('siestas cortas') !== -1, 'computeGuidance surfaces age milestone and short-nap streak');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

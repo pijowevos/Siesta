@@ -268,6 +268,7 @@
     var todayKey = E.toLocalDateKey(Date.now());
     var ageText = E.formatAgeEs(state.profile.birthDate, Date.now());
     var babyName = state.profile.name ? state.profile.name : 'Tu bebé';
+    var babies = S.listBabies();
     var dateLabel = E.formatDateLabelEs(ui.selectedDayKey, todayKey);
     var resolvedTheme = getResolvedTheme(state.settings.theme);
     var themeIcon = resolvedTheme === 'dark' ? '🌙' : (resolvedTheme === 'oled' ? '🕯️' : '☀️');
@@ -275,13 +276,13 @@
 
     return (
       '<header class="top-header">' +
-        '<div class="baby-ident">' +
+        '<button type="button" class="baby-ident baby-ident-btn" data-action="open-baby-switcher" aria-label="Cambiar o añadir bebé">' +
           '<div class="baby-avatar" aria-hidden="true">🌙</div>' +
           '<div class="baby-title">' +
-            '<div class="baby-name">' + esc(babyName) + '</div>' +
+            '<div class="baby-name">' + esc(babyName) + '<span class="baby-caret">' + (babies.length > 1 ? ' ▾ (' + babies.length + ')' : ' ▾') + '</span></div>' +
             '<div class="baby-age">' + esc(ageText) + '</div>' +
           '</div>' +
-        '</div>' +
+        '</button>' +
         '<div class="header-controls">' +
           (ui.tab === 'hoy'
             ? '<div class="date-stepper">' +
@@ -512,6 +513,16 @@
           '<button type="button" class="ghost-btn" data-action="open-modal" data-type="nap">+ Siesta pasada</button>' +
           '<button type="button" class="ghost-btn" data-action="start-night">🌙 Acostar noche</button>' +
           (!nPlaying ? '<button type="button" class="ghost-btn" data-action="noise-toggle">🔊 Ruido blanco</button>' : '') +
+        '</div>' +
+        '<div class="quick-past-bar">' +
+          '<span class="panel-sub">⏱ ¿Se olvidó el cronómetro?</span>' +
+          '<div class="wake-chips">' +
+            '<button type="button" class="chip-btn" data-action="start-nap-ago" data-ago="15">Empezó hace 15m</button>' +
+            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="30">Durmió 30m</button>' +
+            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="45">Durmió 45m</button>' +
+            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="60">Durmió 1h</button>' +
+            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="90">Durmió 1h 30m</button>' +
+          '</div>' +
         '</div>';
     }
 
@@ -890,6 +901,24 @@
           '</section>'
         );
       })() +
+      (function () {
+        var guidance = E.computeGuidance ? E.computeGuidance(state.entries, state.profile.birthDate, Date.now(), state.dayTags) : [];
+        if (!guidance || guidance.length === 0) return '';
+        var gItems = guidance.map(function (g) {
+          return (
+            '<div class="guidance-item tone-' + esc(g.tone || 'info') + '">' +
+              '<div class="guidance-title">' + esc(g.icon + ' ' + g.title) + '</div>' +
+              '<div class="guidance-body">' + esc(g.body) + '</div>' +
+            '</div>'
+          );
+        }).join('');
+        return (
+          '<section class="card-panel">' +
+            '<div class="panel-head"><span class="panel-title">🧭 Guía según edad y racha</span></div>' +
+            '<div class="guidance-list">' + gItems + '</div>' +
+          '</section>'
+        );
+      })() +
       '<section class="card-panel">' +
         '<div class="panel-head">' +
           '<span class="panel-title">Ritmo diario</span>' +
@@ -931,8 +960,11 @@
     var sleepOffset = Number(p.sleepNeedOffsetMin) || 0;
     var syncStatus = Y ? Y.getStatus() : { state: 'idle', message: '' };
     var syncBadgeCls = sy.enabled ? (syncStatus.state === 'error' ? 'error' : 'ok') : '';
+    var isRt = Y && typeof Y.isRealtimeConnected === 'function' && Y.isRealtimeConnected();
     var syncBadgeText = sy.enabled
-      ? (syncStatus.state === 'error' ? syncStatus.message : (sy.lastSyncMs ? 'Última sync: ' + E.formatTime(sy.lastSyncMs) : 'Activada'))
+      ? (syncStatus.state === 'error'
+          ? syncStatus.message
+          : (isRt ? '⚡ Tiempo real' : (sy.lastSyncMs ? 'Última sync: ' + E.formatTime(sy.lastSyncMs) : 'Activada')))
       : 'Solo local';
 
     var needOpts = [
@@ -983,6 +1015,7 @@
           '<div class="nap-count-pills" style="align-self:flex-start">' + needPills + '</div>' +
         '</div>' +
         '<button type="submit" class="btn-block primary">Guardar cambios</button>' +
+        '<button type="button" class="btn-block" data-action="open-baby-switcher">👶 Gestionar bebés / Añadir hermano</button>' +
       '</form>' +
       '<section class="card-panel form-stack">' +
         '<div class="panel-title">Apariencia y habitación oscura</div>' +
@@ -1315,11 +1348,54 @@
     );
   }
 
+  function renderBabySwitcherModal(state) {
+    var babies = S.listBabies();
+    var now = Date.now();
+    var listHtml = babies.map(function (b) {
+      var age = b.birthDate ? E.formatAgeEs(b.birthDate, now) : 'Sin fecha';
+      var statusBadge = b.hasActiveSession ? '<span class="sync-badge ok">💤 En curso</span>' : (b.isActive ? '<span class="sync-badge">Activo</span>' : '');
+      return (
+        '<div class="baby-switch-row">' +
+          '<button type="button" class="baby-switch-card ' + (b.isActive ? 'is-active' : '') + '" data-action="switch-baby" data-baby-id="' + esc(b.id) + '">' +
+            '<div><strong>' + esc(b.name) + '</strong><div class="panel-sub">' + esc(age) + '</div></div>' +
+            statusBadge +
+          '</button>' +
+          (babies.length > 1
+            ? '<button type="button" class="icon-btn" style="color:var(--coral)" data-action="delete-baby" data-baby-id="' + esc(b.id) + '" aria-label="Eliminar bebé">🗑️</button>'
+            : '') +
+        '</div>'
+      );
+    }).join('');
+    var defBirth = E.addDaysToKey(E.toLocalDateKey(now), -180);
+
+    return (
+      '<div class="modal-backdrop" data-action="close-modal-backdrop">' +
+        '<div class="modal-sheet" role="dialog" aria-modal="true" aria-label="Perfiles de bebés">' +
+          '<div class="sheet-handle"></div>' +
+          '<div class="sheet-header">' +
+            '<h2 class="sheet-title">👶 Perfiles de bebés</h2>' +
+            '<button type="button" class="icon-btn" data-action="close-modal" aria-label="Cerrar">✕</button>' +
+          '</div>' +
+          '<div class="baby-switcher-list">' + listHtml + '</div>' +
+          '<form id="add-baby-form" class="bdb-summary-box" style="gap:10px">' +
+            '<div class="panel-title">+ Añadir hermano / otro bebé</div>' +
+            '<div class="row-2">' +
+              '<input id="new-baby-name" class="input" type="text" maxlength="30" required placeholder="Nombre (ej. Sofía)">' +
+              '<input id="new-baby-birth" class="input" type="date" required value="' + esc(defBirth) + '" max="' + esc(E.toLocalDateKey(now)) + '">' +
+            '</div>' +
+            '<button type="submit" class="btn-block primary">Añadir bebé</button>' +
+          '</form>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function renderModal(state) {
     var m = ui.modal;
     if (!m) return '';
     if (m.mode === 'import-bdb') return renderBdbImportModal(state);
     if (m.mode === 'pediatric-report') return renderPediatricReportModal(state);
+    if (m.mode === 'baby-switcher') return renderBabySwitcherModal(state);
     var isWake = m.type === 'wake';
     var isActiveEdit = m.mode === 'edit-active';
     var showEnd = !isWake && !isActiveEdit;
@@ -1726,6 +1802,7 @@
       }
       S.updateSync({ enabled: true, supabaseUrl: uVal, supabaseKey: kVal, familyCode: cVal });
       if (Y) {
+        if (typeof Y.reconnectRealtime === 'function') Y.reconnectRealtime();
         Y.syncNow().then(function (merged) {
           showToast(merged ? 'Sincronizado correctamente' : 'Guardado, revisa la conexión', false);
           render();
@@ -1762,7 +1839,78 @@
 
     if (action === 'disable-sync') {
       S.updateSync({ enabled: false });
+      if (Y && typeof Y.reconnectRealtime === 'function') Y.reconnectRealtime();
       showToast('Sincronización desactivada', false);
+      render();
+      return;
+    }
+
+    if (action === 'open-baby-switcher') {
+      ui.modal = { mode: 'baby-switcher' };
+      render();
+      return;
+    }
+
+    if (action === 'switch-baby') {
+      var targetId = target.getAttribute('data-baby-id');
+      if (targetId) {
+        var swSt = S.switchBaby(targetId);
+        ui.lastActiveSig = getActiveSignature(swSt.activeSession);
+        ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+        ui.selectedDayKey = E.toLocalDateKey(Date.now());
+        ui.modal = null;
+        showToast('Viendo perfil de ' + ((swSt.profile && swSt.profile.name) || 'tu bebé'), false);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'delete-baby') {
+      var delBabyId = target.getAttribute('data-baby-id');
+      if (delBabyId) {
+        var delRes = S.deleteBaby(delBabyId);
+        if (delRes.ok) {
+          ui.lastActiveSig = getActiveSignature(delRes.state.activeSession);
+          showToast('Perfil eliminado', false);
+        } else {
+          showToast('Debe quedar al menos un perfil', false);
+        }
+        render();
+      }
+      return;
+    }
+
+    if (action === 'start-nap-ago') {
+      var agoMin = parseInt(target.getAttribute('data-ago') || '15', 10) || 15;
+      var sAgoMs = Date.now() - agoMin * E.MIN_MS;
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+      S.startSession('nap', sAgoMs);
+      ui.lastActiveSig = getActiveSignature(S.load().activeSession);
+      if (Y) {
+        var bNameAgo = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('💤 ' + bNameAgo + ' empezó siesta', 'Inicio a las ' + E.formatTime(sAgoMs));
+      }
+      ui.selectedDayKey = E.toLocalDateKey(sAgoMs);
+      showToast('Siesta iniciada desde las ' + E.formatTime(sAgoMs), false);
+      render();
+      return;
+    }
+
+    if (action === 'quick-past-nap') {
+      var pDurMin = parseInt(target.getAttribute('data-dur') || '45', 10) || 45;
+      var pEndMs = Date.now();
+      var pStartMs = pEndMs - pDurMin * E.MIN_MS;
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+      var addedPast = S.addEntry({ type: 'nap', startMs: pStartMs, endMs: pEndMs });
+      if (addedPast.entry) {
+        ui.recentNapFeedback = { entryId: addedPast.entry.id, durMin: pDurMin };
+      }
+      if (Y) {
+        var bNamePast = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('☀️ ' + bNamePast + ' despertó', 'Siesta de ' + E.formatDuration(pDurMin));
+      }
+      ui.selectedDayKey = E.toLocalDateKey(pEndMs);
+      showToast('Siesta de ' + E.formatDuration(pDurMin) + ' añadida', false);
       render();
       return;
     }
@@ -2601,6 +2749,24 @@
         return;
       }
 
+      if (ev.target && ev.target.id === 'add-baby-form') {
+        ev.preventDefault();
+        var nbNameEl = document.getElementById('new-baby-name');
+        var nbBirthEl = document.getElementById('new-baby-birth');
+        var nbName = nbNameEl ? nbNameEl.value.trim() : '';
+        var nbBirth = nbBirthEl ? nbBirthEl.value : '';
+        if (!nbBirth) return;
+        var addedSt = S.addBaby({ name: nbName, birthDate: nbBirth });
+        ui.lastActiveSig = getActiveSignature(addedSt.activeSession);
+        ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+        ui.selectedDayKey = E.toLocalDateKey(Date.now());
+        ui.tab = 'hoy';
+        ui.modal = null;
+        showToast('Bebé añadido: ' + (nbName || 'Sin nombre'), false);
+        render();
+        return;
+      }
+
       if (ev.target && ev.target.id === 'onboarding-form') {
         ev.preventDefault();
         var name = document.getElementById('ob-name').value.trim();
@@ -2639,6 +2805,9 @@
       if (!document.hidden) {
         updateLiveCounters();
         if (Y) {
+          if (typeof Y.reconnectRealtime === 'function' && typeof Y.isRealtimeConnected === 'function' && !Y.isRealtimeConnected()) {
+            Y.reconnectRealtime();
+          }
           Y.syncNow().then(function (m) {
             if (m) {
               notifyLocalPartnerChange(ui.lastActiveSig, m);
@@ -2686,6 +2855,7 @@
         if (global.history && global.history.replaceState) {
           global.history.replaceState(null, '', global.location.pathname + global.location.search);
         }
+        if (typeof Y.reconnectRealtime === 'function') Y.reconnectRealtime();
         Y.syncNow().then(function () {
           showToast('Sincronización con tu pareja activada', false);
           render();
@@ -2693,7 +2863,7 @@
       } else if (h.indexOf('#share=') === 0) {
         var snap = Y.decodeSnapshotLink(h.slice(7));
         var merged = Y.mergeStates(S.load(), snap);
-        S.save(merged, { skipSync: true });
+        S.save(merged, { skipSync: true, keepBabiesMap: true });
         if (global.history && global.history.replaceState) {
           global.history.replaceState(null, '', global.location.pathname + global.location.search);
         }

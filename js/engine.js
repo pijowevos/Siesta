@@ -1332,6 +1332,98 @@
     };
   }
 
+  /**
+   * Generates concise, age- and streak-aware contextual guidance cards (up to 2).
+   */
+  function computeGuidance(entries, birthDateStr, nowMs, dayTags) {
+    var now = nowMs || Date.now();
+    var ageDays = getAgeInDays(birthDateStr, now);
+    var cards = [];
+
+    if (ageDays >= 105 && ageDays <= 140) {
+      cards.push({
+        icon: '🌱',
+        title: 'Maduración del sueño (4 meses)',
+        body: 'Los ciclos pasan a fases de ~35–45 min. Es habitual ver siestas cortas temporales; prioriza ventanas suaves y luz tenue.',
+        tone: 'info'
+      });
+    } else if (ageDays >= 225 && ageDays <= 275) {
+      cards.push({
+        icon: '🌱',
+        title: 'Etapa de 8–9 meses',
+        body: 'La ansiedad por separación y el gateo suelen mover horarios o despertar en la madrugada. La transición 3 → 2 siestas se consolida aquí.',
+        tone: 'info'
+      });
+    } else if (ageDays >= 345 && ageDays <= 410) {
+      cards.push({
+        icon: '🌱',
+        title: 'Etapa de los 12 meses',
+        body: 'Muchos bebés rechazan puntualmente una siesta durante unos días sin estar aún listos para pasar a 1 sola. Mantén 2 siestas salvo señal clara 7+ días.',
+        tone: 'info'
+      });
+    } else if (ageDays >= 510 && ageDays <= 580) {
+      cards.push({
+        icon: '🌱',
+        title: 'Etapa de los 18 meses',
+        body: 'Mayor autonomía y lengua en explosión: puede resistirse al acostar aunque siga necesitando su siesta de mediodía (~1h 30m).',
+        tone: 'info'
+      });
+    }
+
+    var todayKey = toLocalDateKey(now);
+    var recentNaps = [];
+    var recentRoughNights = 0;
+    var recentCalmNaps = 0;
+
+    for (var d = 0; d <= 5; d++) {
+      var dk = addDaysToKey(todayKey, -d);
+      if (dayTags && dayTags[dk]) continue;
+      var naps = getDayCompletedNaps(dk, entries);
+      for (var i = 0; i < naps.length; i++) {
+        var dur = (naps[i].endMs - naps[i].startMs) / MIN_MS;
+        recentNaps.push(dur);
+        if (naps[i].quality === 'Tranquila' || (dur >= 50 && naps[i].quality !== 'Inquieta')) {
+          recentCalmNaps++;
+        }
+      }
+      var night = getDayNightBedtime(dk, entries);
+      if (night && ((night.awakeMinutes || 0) >= 25 || (night.nightWakes || 0) >= 3)) {
+        recentRoughNights++;
+      }
+    }
+
+    var lastFourShort = 0;
+    var slice4 = recentNaps.slice(0, 4);
+    for (var j = 0; j < slice4.length; j++) {
+      if (slice4[j] > 5 && slice4[j] < 38) lastFourShort++;
+    }
+
+    if (ageDays >= 150 && slice4.length >= 3 && lastFourShort >= 3) {
+      cards.push({
+        icon: '⚡',
+        title: 'Racha de siestas cortas',
+        body: 'Lleváis ' + lastFourShort + ' de las últimas ' + slice4.length + ' siestas por debajo de 38 min. Prueba ajustar ±10m en Calibración rápida para dar con su punto.',
+        tone: 'warn'
+      });
+    } else if (recentRoughNights >= 2) {
+      cards.push({
+        icon: '🌙',
+        title: 'Varias noches movidas seguidas',
+        body: 'Al acumular desvelos nocturnos, el algoritmo acorta suavemente su 1ª ventana para evitar sobrecansancio matutino.',
+        tone: 'warn'
+      });
+    } else if (recentCalmNaps >= 4) {
+      cards.push({
+        icon: '✨',
+        title: 'Ritmo muy estable esta semana',
+        body: recentCalmNaps + ' siestas consolidadas o tranquilas en los últimos días. Las ventanas actuales encajan muy bien con su ritmo.',
+        tone: 'good'
+      });
+    }
+
+    return cards.slice(0, 2);
+  }
+
   global.SiestaEngine = {
     MIN_MS: MIN_MS,
     DAY_MS: DAY_MS,
@@ -1352,6 +1444,7 @@
     predictDaySchedule: predictDaySchedule,
     computeStats: computeStats,
     computeInsights: computeInsights,
+    computeGuidance: computeGuidance,
     detectNapTransition: detectNapTransition
   };
 })(window);

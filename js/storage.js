@@ -12,9 +12,9 @@
     return 's_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
   }
 
-  function defaultState() {
+  function defaultBaby(id) {
     return {
-      version: 2,
+      id: id || 'b_main',
       profile: {
         name: '',
         birthDate: '',
@@ -23,6 +23,24 @@
         targetNaps: null,
         sleepNeedOffsetMin: 0
       },
+      profileUpdatedAt: 0,
+      dayNapOverrides: {},
+      dayTags: {},
+      activeSession: null,
+      activeUpdatedAt: 0,
+      deletedIds: {},
+      entries: []
+    };
+  }
+
+  function defaultState() {
+    var first = defaultBaby('b_main');
+    return {
+      version: 2,
+      activeBabyId: 'b_main',
+      babies: { b_main: clone(first) },
+      deletedBabyIds: {},
+      profile: clone(first.profile),
       profileUpdatedAt: 0,
       settings: {
         theme: 'auto',
@@ -74,26 +92,102 @@
     };
   }
 
-  function sanitizeState(raw) {
-    var base = defaultState();
-    if (!raw || typeof raw !== 'object') return base;
+  function sanitizeBabyRecord(raw, id) {
+    var baby = defaultBaby(id);
+    if (!raw || typeof raw !== 'object') return baby;
 
     if (raw.profile && typeof raw.profile === 'object') {
-      base.profile.name = typeof raw.profile.name === 'string' ? raw.profile.name.slice(0, 40) : '';
-      base.profile.birthDate = typeof raw.profile.birthDate === 'string' ? raw.profile.birthDate : '';
-      base.profile.defaultWakeTime = typeof raw.profile.defaultWakeTime === 'string' && /^\d{2}:\d{2}$/.test(raw.profile.defaultWakeTime)
+      baby.profile.name = typeof raw.profile.name === 'string' ? raw.profile.name.slice(0, 40) : '';
+      baby.profile.birthDate = typeof raw.profile.birthDate === 'string' ? raw.profile.birthDate : '';
+      baby.profile.defaultWakeTime = typeof raw.profile.defaultWakeTime === 'string' && /^\d{2}:\d{2}$/.test(raw.profile.defaultWakeTime)
         ? raw.profile.defaultWakeTime : '07:15';
-      base.profile.targetBedtime = typeof raw.profile.targetBedtime === 'string' && /^\d{2}:\d{2}$/.test(raw.profile.targetBedtime)
+      baby.profile.targetBedtime = typeof raw.profile.targetBedtime === 'string' && /^\d{2}:\d{2}$/.test(raw.profile.targetBedtime)
         ? raw.profile.targetBedtime : '20:00';
-      base.profile.targetNaps = (typeof raw.profile.targetNaps === 'number' && raw.profile.targetNaps >= 1 && raw.profile.targetNaps <= 5)
+      baby.profile.targetNaps = (typeof raw.profile.targetNaps === 'number' && raw.profile.targetNaps >= 1 && raw.profile.targetNaps <= 5)
         ? Math.round(raw.profile.targetNaps) : null;
       if (typeof raw.profile.sleepNeedOffsetMin === 'number' && isFinite(raw.profile.sleepNeedOffsetMin)) {
-        base.profile.sleepNeedOffsetMin = Math.max(-20, Math.min(20, Math.round(raw.profile.sleepNeedOffsetMin)));
+        baby.profile.sleepNeedOffsetMin = Math.max(-20, Math.min(20, Math.round(raw.profile.sleepNeedOffsetMin)));
       }
     }
     if (isFinite(Number(raw.profileUpdatedAt))) {
-      base.profileUpdatedAt = Number(raw.profileUpdatedAt);
+      baby.profileUpdatedAt = Number(raw.profileUpdatedAt);
     }
+
+    if (raw.dayNapOverrides && typeof raw.dayNapOverrides === 'object') {
+      var keys = Object.keys(raw.dayNapOverrides);
+      for (var k = 0; k < keys.length; k++) {
+        var val = raw.dayNapOverrides[keys[k]];
+        if (typeof val === 'number' && val >= 1 && val <= 5) {
+          baby.dayNapOverrides[keys[k]] = Math.round(val);
+        }
+      }
+    }
+
+    if (raw.dayTags && typeof raw.dayTags === 'object') {
+      var tKeys = Object.keys(raw.dayTags);
+      for (var tk = 0; tk < tKeys.length; tk++) {
+        var tVal = raw.dayTags[tKeys[tk]];
+        if (tVal === 'sick' || tVal === 'teething' || tVal === 'travel' || tVal === 'daycare') {
+          baby.dayTags[tKeys[tk]] = tVal;
+        }
+      }
+    }
+
+    if (raw.activeSession && typeof raw.activeSession === 'object') {
+      var act = raw.activeSession;
+      if ((act.type === 'nap' || act.type === 'night') && isFinite(Number(act.startMs))) {
+        baby.activeSession = {
+          id: act.id ? String(act.id) : makeId(),
+          type: act.type,
+          startMs: Number(act.startMs),
+          place: act.place ? String(act.place) : '',
+          quality: act.quality ? String(act.quality) : '',
+          note: act.note ? String(act.note) : '',
+          awakeMinutes: act.type === 'night' ? Math.max(0, Math.min(360, Math.round(Number(act.awakeMinutes) || 0))) : 0,
+          nightWakes: act.type === 'night' ? Math.max(0, Math.min(20, Math.round(Number(act.nightWakes) || 0))) : 0
+        };
+      }
+    }
+    if (isFinite(Number(raw.activeUpdatedAt))) {
+      baby.activeUpdatedAt = Number(raw.activeUpdatedAt);
+    }
+
+    if (raw.deletedIds && typeof raw.deletedIds === 'object') {
+      var cutoff = Date.now() - 30 * 86400000;
+      var dKeys = Object.keys(raw.deletedIds);
+      for (var di = 0; di < dKeys.length; di++) {
+        var ts = Number(raw.deletedIds[dKeys[di]]);
+        if (isFinite(ts) && ts > cutoff) {
+          baby.deletedIds[dKeys[di]] = ts;
+        }
+      }
+    }
+
+    if (Array.isArray(raw.entries)) {
+      for (var i = 0; i < raw.entries.length; i++) {
+        var clean = sanitizeEntry(raw.entries[i]);
+        if (clean) baby.entries.push(clean);
+      }
+      baby.entries.sort(function (a, b) { return a.startMs - b.startMs; });
+    }
+    return baby;
+  }
+
+  function projectActiveBabyToRoot(base) {
+    var active = (base.babies && base.babies[base.activeBabyId]) || defaultBaby('b_main');
+    base.profile = clone(active.profile);
+    base.profileUpdatedAt = active.profileUpdatedAt;
+    base.dayNapOverrides = clone(active.dayNapOverrides);
+    base.dayTags = clone(active.dayTags);
+    base.activeSession = active.activeSession ? clone(active.activeSession) : null;
+    base.activeUpdatedAt = active.activeUpdatedAt;
+    base.deletedIds = clone(active.deletedIds);
+    base.entries = clone(active.entries);
+  }
+
+  function sanitizeState(raw) {
+    var base = defaultState();
+    if (!raw || typeof raw !== 'object') return base;
 
     if (raw.settings && typeof raw.settings === 'object') {
       if (raw.settings.theme === 'auto' || raw.settings.theme === 'dark' || raw.settings.theme === 'light' || raw.settings.theme === 'oled') {
@@ -132,64 +226,39 @@
       base.sync.lastSyncMs = isFinite(Number(raw.sync.lastSyncMs)) && Number(raw.sync.lastSyncMs) > 0 ? Number(raw.sync.lastSyncMs) : null;
     }
 
-    if (raw.dayNapOverrides && typeof raw.dayNapOverrides === 'object') {
-      var keys = Object.keys(raw.dayNapOverrides);
-      for (var k = 0; k < keys.length; k++) {
-        var val = raw.dayNapOverrides[keys[k]];
-        if (typeof val === 'number' && val >= 1 && val <= 5) {
-          base.dayNapOverrides[keys[k]] = Math.round(val);
+    if (raw.deletedBabyIds && typeof raw.deletedBabyIds === 'object') {
+      var cutoffB = Date.now() - 30 * 86400000;
+      var dbKeys = Object.keys(raw.deletedBabyIds);
+      for (var dbIdx = 0; dbIdx < dbKeys.length; dbIdx++) {
+        var bTs = Number(raw.deletedBabyIds[dbKeys[dbIdx]]);
+        if (isFinite(bTs) && bTs > cutoffB) {
+          base.deletedBabyIds[dbKeys[dbIdx]] = bTs;
         }
       }
     }
 
-    if (raw.dayTags && typeof raw.dayTags === 'object') {
-      var tKeys = Object.keys(raw.dayTags);
-      for (var tk = 0; tk < tKeys.length; tk++) {
-        var tVal = raw.dayTags[tKeys[tk]];
-        if (tVal === 'sick' || tVal === 'teething' || tVal === 'travel' || tVal === 'daycare') {
-          base.dayTags[tKeys[tk]] = tVal;
-        }
+    var babiesMap = {};
+    var rawBabiesKeys = (raw.babies && typeof raw.babies === 'object') ? Object.keys(raw.babies) : [];
+    if (rawBabiesKeys.length > 0) {
+      for (var bi = 0; bi < rawBabiesKeys.length; bi++) {
+        var bid = String(rawBabiesKeys[bi]);
+        if (base.deletedBabyIds[bid]) continue;
+        babiesMap[bid] = sanitizeBabyRecord(raw.babies[bid], bid);
       }
     }
-
-    if (raw.activeSession && typeof raw.activeSession === 'object') {
-      var act = raw.activeSession;
-      if ((act.type === 'nap' || act.type === 'night') && isFinite(Number(act.startMs))) {
-        base.activeSession = {
-          id: act.id ? String(act.id) : makeId(),
-          type: act.type,
-          startMs: Number(act.startMs),
-          place: act.place ? String(act.place) : '',
-          quality: act.quality ? String(act.quality) : '',
-          note: act.note ? String(act.note) : '',
-          awakeMinutes: act.type === 'night' ? Math.max(0, Math.min(360, Math.round(Number(act.awakeMinutes) || 0))) : 0,
-          nightWakes: act.type === 'night' ? Math.max(0, Math.min(20, Math.round(Number(act.nightWakes) || 0))) : 0
-        };
-      }
-    }
-    if (isFinite(Number(raw.activeUpdatedAt))) {
-      base.activeUpdatedAt = Number(raw.activeUpdatedAt);
+    var validKeys = Object.keys(babiesMap);
+    if (validKeys.length === 0) {
+      var fallbackId = (typeof raw.activeBabyId === 'string' && raw.activeBabyId) ? raw.activeBabyId : 'b_main';
+      babiesMap[fallbackId] = sanitizeBabyRecord(raw, fallbackId);
+      validKeys = [fallbackId];
     }
 
-    if (raw.deletedIds && typeof raw.deletedIds === 'object') {
-      var cutoff = Date.now() - 30 * 86400000;
-      var dKeys = Object.keys(raw.deletedIds);
-      for (var di = 0; di < dKeys.length; di++) {
-        var ts = Number(raw.deletedIds[dKeys[di]]);
-        if (isFinite(ts) && ts > cutoff) {
-          base.deletedIds[dKeys[di]] = ts;
-        }
-      }
-    }
+    base.babies = babiesMap;
+    base.activeBabyId = (typeof raw.activeBabyId === 'string' && babiesMap[raw.activeBabyId])
+      ? raw.activeBabyId
+      : validKeys[0];
 
-    if (Array.isArray(raw.entries)) {
-      for (var i = 0; i < raw.entries.length; i++) {
-        var clean = sanitizeEntry(raw.entries[i]);
-        if (clean) base.entries.push(clean);
-      }
-      base.entries.sort(function (a, b) { return a.startMs - b.startMs; });
-    }
-
+    projectActiveBabyToRoot(base);
     return base;
   }
 
@@ -204,6 +273,11 @@
   }
 
   function save(state, opts) {
+    if (state && typeof state === 'object' && (!opts || !opts.keepBabiesMap)) {
+      var aid = state.activeBabyId || 'b_main';
+      if (!state.babies || typeof state.babies !== 'object') state.babies = {};
+      state.babies[aid] = sanitizeBabyRecord(state, aid);
+    }
     var clean = sanitizeState(state);
     try {
       global.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
@@ -214,6 +288,59 @@
       global.SiestaSync.schedulePush();
     }
     return clean;
+  }
+
+  function listBabies() {
+    var st = load();
+    var babies = st.babies || {};
+    return Object.keys(babies).map(function (id) {
+      var b = babies[id];
+      return {
+        id: id,
+        name: (b.profile && b.profile.name) ? b.profile.name : 'Tu bebé',
+        birthDate: (b.profile && b.profile.birthDate) || '',
+        isActive: id === st.activeBabyId,
+        hasActiveSession: Boolean(b.activeSession)
+      };
+    });
+  }
+
+  function switchBaby(babyId) {
+    var st = load();
+    if (!st.babies || !st.babies[babyId]) return st;
+    st.activeBabyId = babyId;
+    lastDeleted = null;
+    return save(st, { skipSync: true, keepBabiesMap: true });
+  }
+
+  function addBaby(profileOpts) {
+    var st = load();
+    var newId = 'b_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5);
+    var b = defaultBaby(newId);
+    if (profileOpts && typeof profileOpts === 'object') {
+      b.profile = Object.assign({}, b.profile, profileOpts);
+    }
+    b.profileUpdatedAt = Date.now();
+    if (!st.babies || typeof st.babies !== 'object') st.babies = {};
+    st.babies[newId] = b;
+    st.activeBabyId = newId;
+    lastDeleted = null;
+    return save(st, { keepBabiesMap: true });
+  }
+
+  function deleteBaby(babyId) {
+    var st = load();
+    var keys = Object.keys(st.babies || {});
+    if (keys.length <= 1 || !st.babies[babyId]) {
+      return { ok: false, state: st };
+    }
+    delete st.babies[babyId];
+    if (!st.deletedBabyIds) st.deletedBabyIds = {};
+    st.deletedBabyIds[babyId] = Date.now();
+    var remaining = Object.keys(st.babies);
+    st.activeBabyId = remaining[0];
+    lastDeleted = null;
+    return { ok: true, state: save(st, { keepBabiesMap: true }) };
   }
 
   function updateProfile(patch) {
@@ -622,6 +749,10 @@
     STORAGE_KEY: STORAGE_KEY,
     load: load,
     save: save,
+    listBabies: listBabies,
+    switchBaby: switchBaby,
+    addBaby: addBaby,
+    deleteBaby: deleteBaby,
     updateProfile: updateProfile,
     updateSettings: updateSettings,
     updateSync: updateSync,
