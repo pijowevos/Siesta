@@ -37,29 +37,41 @@
   }
 
   function generateFamilyCode() {
-    var words = ['LUNA', 'SOL', 'NUBE', 'ESTRELLA', 'BRISA', 'ALBA', 'CUNA', 'CIELO'];
-    var w1 = words[Math.floor(Math.random() * words.length)];
-    var w2 = words[Math.floor(Math.random() * words.length)];
-    var num = Math.floor(1000 + Math.random() * 9000);
-    return w1 + '-' + num + '-' + w2;
+    var alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (unambiguous, power of 2)
+    var chars = '';
+    var bytes = new Uint8Array(20);
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      global.crypto.getRandomValues(bytes);
+    } else {
+      for (var j = 0; j < bytes.length; j++) {
+        bytes[j] = Math.floor(Math.random() * 256);
+      }
+    }
+    for (var i = 0; i < 20; i++) {
+      if (i > 0 && i % 4 === 0) chars += '-';
+      chars += alphabet.charAt(bytes[i] & 31);
+    }
+    return chars;
   }
 
   function getSetupSQL() {
     return (
       'create table if not exists public.' + TABLE_NAME + ' (\n' +
-      '  family_code text primary key check (char_length(family_code) >= 6),\n' +
-      '  payload jsonb not null,\n' +
+      '  family_code text primary key check (char_length(family_code) between 6 and 40),\n' +
+      '  payload jsonb not null check (octet_length(payload::text) <= 524288),\n' +
       '  updated_at timestamptz not null default now()\n' +
       ');\n' +
       'alter table public.' + TABLE_NAME + ' enable row level security;\n' +
-      'grant select, insert, update on public.' + TABLE_NAME + ' to anon, authenticated;\n' +
+      'grant select, insert, update, delete on public.' + TABLE_NAME + ' to anon, authenticated;\n' +
       'create policy "family_select_by_header" on public.' + TABLE_NAME + ' for select to anon, authenticated\n' +
       '  using (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));\n' +
       'create policy "family_insert_by_header" on public.' + TABLE_NAME + ' for insert to anon, authenticated\n' +
       '  with check (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));\n' +
       'create policy "family_update_by_header" on public.' + TABLE_NAME + ' for update to anon, authenticated\n' +
       '  using (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'))\n' +
-      '  with check (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));'
+      '  with check (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));\n' +
+      'create policy "family_delete_by_header" on public.' + TABLE_NAME + ' for delete to anon, authenticated\n' +
+      '  using (family_code = coalesce((nullif(current_setting(\'request.headers\', true), \'\')::jsonb ->> \'x-family-code\'), \'\'));'
     );
   }
 
@@ -492,6 +504,26 @@
     });
   }
 
+  function deleteCloudData() {
+    var S = global.SiestaStore;
+    if (!S) return Promise.resolve({ ok: true, deletedRemote: false });
+    var syncCfg = S.load().sync;
+    if (!isConfigured(syncCfg)) return Promise.resolve({ ok: true, deletedRemote: false });
+
+    var headers = buildHeaders(syncCfg);
+    var pushDelUrl = syncCfg.supabaseUrl + '/rest/v1/' + PUSH_TABLE_NAME + '?family_code=eq.' + encodeURIComponent(syncCfg.familyCode);
+    var famDelUrl = syncCfg.supabaseUrl + '/rest/v1/' + TABLE_NAME + '?family_code=eq.' + encodeURIComponent(syncCfg.familyCode);
+
+    return unsubscribePush().catch(function () {}).then(function () {
+      return fetch(pushDelUrl, { method: 'DELETE', headers: headers }).catch(function () {});
+    }).then(function () {
+      return fetch(famDelUrl, { method: 'DELETE', headers: headers });
+    }).then(function (res) {
+      if (!res.ok) throw new Error('No se pudo eliminar en la nube (HTTP ' + res.status + ')');
+      return { ok: true, deletedRemote: true };
+    });
+  }
+
   global.SiestaSync = {
     TABLE_NAME: TABLE_NAME,
     DEFAULT_CONFIG: DEFAULT_CONFIG,
@@ -514,6 +546,7 @@
     getPushSubscription: getPushSubscription,
     subscribePush: subscribePush,
     unsubscribePush: unsubscribePush,
-    notifyPartnerPush: notifyPartnerPush
+    notifyPartnerPush: notifyPartnerPush,
+    deleteCloudData: deleteCloudData
   };
 })(window);

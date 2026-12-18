@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0D1221">
+  <title>Política de Privacidad · Siesta</title>
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <main class="app-main" style="max-width:680px;margin:0 auto;padding:20px 16px 40px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px">
+      <h1 style="margin:0;font-size:1.35rem">Política de Privacidad · Siesta</h1>
+      <a href="index.html" class="mini-btn primary" style="text-decoration:none">← Volver a Siesta</a>
+    </div>
+
+    <section class="card-panel form-stack" style="margin-bottom:14px">
+      <div class="panel-title">1. Funcionamiento local y privacidad por defecto</div>
+      <div class="panel-sub" style="line-height:1.55">
+        Siesta funciona por defecto de forma 100 % local en tu dispositivo (<code>localStorage</code>). Si no activas la sincronización en pareja, ningún dato sale de tu teléfono o navegador.
+      </div>
+    </section>
+
+    <section class="card-panel form-stack" style="margin-bottom:14px">
+      <div class="panel-title">2. Datos tratados al activar la sincronización opcional</div>
+      <div class="panel-sub" style="line-height:1.55">
+        Si decides sincronizar dos móviles mediante un código de familia aleatorio, se almacenan únicamente los datos estrictamente necesarios en nuestro backend en Supabase (región UE <code>eu-west-1</code>) cifrados en tránsito por HTTPS y aislados por código de familia:
+      </div>
+      <ul style="margin:4px 0 0;padding-left:20px;line-height:1.55;color:var(--text-dim,#94a3b8);font-size:0.92rem">
+        <li>Nombre o apodo opcional del bebé y su fecha de nacimiento (para estimar ventanas de vigilia por edad).</li>
+        <li>Registros horarios de siestas, despertares, sueño nocturno, lugar, calidad y notas opcionales que tú introduzcas.</li>
+        <li>Opcionalmente, si activas los avisos Push en segundo plano en navegador/PWA, el objeto técnico de suscripción Push del navegador.</li>
+      </ul>
+    </section>
+
+    <section class="card-panel form-stack" style="margin-bottom:14px">
+      <div class="panel-title">3. Cero publicidad, cero rastreadores</div>
+      <div class="panel-sub" style="line-height:1.55">
+        Siesta no incluye SDKs de publicidad, herramientas de analítica ni seguimiento de terceros, y nunca vende ni cede datos a terceros. Tampoco sube datos automáticamente al importar copias locales (<code>.db</code>/<code>.csv</code>); esa lectura ocurre íntegramente en tu dispositivo.
+      </div>
+    </section>
+
+    <section class="card-panel form-stack" style="margin-bottom:14px">
+      <div class="panel-title">4. Exportación y eliminación total de datos</div>
+      <div class="panel-sub" style="line-height:1.55">
+        Puedes exportar tu historial en JSON en cualquier momento o borrar permanentemente tus datos desde <strong>Ajustes → Borrar datos de este móvil</strong> y, si tienes sincronización activa, con <strong>Eliminar familia y datos de la nube</strong> (que borra al instante tanto el registro familiar como las suscripciones Push en Supabase).
+      </div>
+    </section>
+
+    <section class="card-panel form-stack" style="margin-bottom:14px">
+      <div class="panel-title">5. Aviso informativo (no es dispositivo médico)</div>
+      <div class="panel-sub" style="line-height:1.55">
+        Las ventanas de vigilia y predicciones de sueño de Siesta son orientativas y están basadas en patrones habituales de sueño infantil. No constituyen diagnóstico ni consejo médico y no sustituyen la consulta con un pediatra.
+      </div>
+    </section>
+
+    <section class="card-panel form-stack">
+      <div class="panel-title">Privacy Summary (English · Google Play)</div>
+      <div class="panel-sub" style="line-height:1.55">
+        Siesta works offline by default (<code>localStorage</code>). Only when the user explicitly enables optional two-device family sync does it store baby nickname/birth date, sleep logs, and optional Web Push subscriptions in Supabase (EU <code>eu-west-1</code>) over HTTPS. No ads, no third-party analytics or tracking SDKs, and full local + cloud data deletion is available in-app under <strong>Ajustes → Eliminar familia y datos de la nube</strong>. Sleep predictions are informational only and not medical advice.
+      </div>
+    </section>
+  </main>
+</body>
+</html>

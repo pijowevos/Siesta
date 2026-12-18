@@ -640,6 +640,14 @@
       assert(qLearnedHigh.observedStats.firstWW > 160 && qLearnedHigh.observedStats.goodNapCount === 5 && qLearnedHigh.observedStats.roughNapCount === 5, 'Quality-weighted WW shifts above 160m midpoint toward Tranquila naps');
       assert(qLearnedLow.observedStats.firstWW < 160, 'Symmetric quality-weighted WW shifts below 160m midpoint toward Tranquila naps');
 
+      // 21. Sync security helpers: high-entropy family codes & base64url VAPID key decoding
+      var SY = window.SiestaSync;
+      var c1 = SY.generateFamilyCode();
+      var c2 = SY.generateFamilyCode();
+      assert(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){4}$/.test(c1) && c1.length === 24 && c1 !== c2, 'generateFamilyCode creates unique 24-char high-entropy XXXX-XXXX-XXXX-XXXX-XXXX codes');
+      var decBytes = SY.urlBase64ToUint8Array('AQIDBA');
+      assert(decBytes.length === 4 && decBytes[0] === 1 && decBytes[3] === 4, 'urlBase64ToUint8Array decodes base64url bytes accurately');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

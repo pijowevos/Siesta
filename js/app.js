@@ -16,6 +16,7 @@
     toast: null,
     toastTimer: null,
     confirmReset: false,
+    confirmCloudDelete: false,
     showSql: false,
     recentNapFeedback: null,
     notifiedKeys: {},
@@ -146,7 +147,7 @@
           '<div class="panel-title">👨‍👩‍👦 ¿Ya tienes código de familia?</div>' +
           '<div class="panel-sub">Si ya usáis Siesta en otro móvil, introduce el código y cargaremos automáticamente el perfil del bebé, todo su historial y el contador en vivo.</div>' +
           '<div class="row-2">' +
-            '<input id="ob-family-code" class="input" type="text" maxlength="24" autocomplete="off" autocapitalize="characters" placeholder="Ej. OLIVER-8421">' +
+            '<input id="ob-family-code" class="input" type="text" maxlength="40" autocomplete="off" autocapitalize="characters" placeholder="Ej. K7M9-P4QX-R2VN-W8TJ-H3ZC">' +
             '<button type="submit" id="ob-join-btn" class="btn-block primary">Conectar</button>' +
           '</div>' +
         '</form>' +
@@ -770,9 +771,9 @@
         '</div>' +
         '<div class="panel-sub">El servidor ya está conectado. Escribid el <strong>mismo código de familia</strong> en los dos móviles (o envía el enlace a tu pareja) para sincronizar automáticamente.</div>' +
         '<div class="field">' +
-          '<label for="sync-code">Código de familia (mín. 6 caracteres)</label>' +
+          '<label for="sync-code">Código de familia (mín. 6 caracteres; usa 🎲 para máxima seguridad)</label>' +
           '<div class="row-2">' +
-            '<input id="sync-code" class="input" type="text" maxlength="24" value="' + esc(sy.familyCode || '') + '" placeholder="Ej. OLIVER-8421">' +
+            '<input id="sync-code" class="input" type="text" maxlength="40" value="' + esc(sy.familyCode || '') + '" placeholder="Ej. K7M9-P4QX-R2VN-W8TJ-H3ZC">' +
             '<button type="button" class="btn-block" data-action="gen-family-code">🎲 Generar</button>' +
           '</div>' +
         '</div>' +
@@ -834,10 +835,23 @@
         '<button type="button" class="btn-block" data-action="load-demo">✨ Cargar datos de ejemplo (Leo, 7 meses)</button>' +
         (ui.confirmReset
           ? '<div class="row-2">' +
-              '<button type="button" class="btn-block danger" data-action="confirm-reset">Sí, borrar todo</button>' +
+              '<button type="button" class="btn-block danger" data-action="confirm-reset">Sí, borrar local</button>' +
               '<button type="button" class="btn-block" data-action="cancel-reset">Cancelar</button>' +
             '</div>'
-          : '<button type="button" class="btn-block danger" data-action="ask-reset">🗑️ Borrar todos los datos</button>') +
+          : '<button type="button" class="btn-block danger" data-action="ask-reset">🗑️ Borrar datos de este móvil</button>') +
+        (sy.enabled
+          ? (ui.confirmCloudDelete
+              ? '<div class="row-2">' +
+                  '<button type="button" class="btn-block danger" data-action="confirm-cloud-delete">Sí, borrar nube y móvil</button>' +
+                  '<button type="button" class="btn-block" data-action="cancel-cloud-delete">Cancelar</button>' +
+                '</div>'
+              : '<button type="button" class="btn-block danger" data-action="ask-cloud-delete">☁️🗑️ Eliminar familia y datos de la nube</button>')
+          : '') +
+      '</section>' +
+      '<section class="card-panel form-stack">' +
+        '<div class="panel-title">Privacidad y aviso informativo</div>' +
+        '<div class="panel-sub">Las predicciones de Siesta son orientativas y no sustituyen el consejo de tu pediatra. Sin anuncios ni rastreadores.</div>' +
+        '<a class="btn-block" href="privacy.html" style="text-decoration:none">📄 Política de privacidad y uso de datos</a>' +
       '</section>'
     );
   }
@@ -1157,6 +1171,7 @@
     if (action === 'nav') {
       ui.tab = target.getAttribute('data-tab') || 'hoy';
       ui.confirmReset = false;
+      ui.confirmCloudDelete = false;
       render();
       return;
     }
@@ -1778,8 +1793,39 @@
     if (action === 'confirm-reset') {
       S.resetAll();
       ui.confirmReset = false;
+      ui.confirmCloudDelete = false;
       ui.tab = 'hoy';
       render();
+      return;
+    }
+
+    if (action === 'ask-cloud-delete') {
+      ui.confirmCloudDelete = true;
+      render();
+      return;
+    }
+
+    if (action === 'cancel-cloud-delete') {
+      ui.confirmCloudDelete = false;
+      render();
+      return;
+    }
+
+    if (action === 'confirm-cloud-delete') {
+      if (!Y) return;
+      target.disabled = true;
+      Y.deleteCloudData().then(function () {
+        S.resetAll();
+        ui.pushSubscribed = false;
+        ui.confirmReset = false;
+        ui.confirmCloudDelete = false;
+        ui.tab = 'hoy';
+        showToast('Datos eliminados de la nube y de este móvil', false);
+        render();
+      }).catch(function (err) {
+        target.disabled = false;
+        showToast((err && err.message) ? err.message : 'No se pudo eliminar en la nube', false);
+      });
       return;
     }
   }

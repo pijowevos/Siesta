@@ -115,7 +115,7 @@
       var rKey = typeof raw.sync.supabaseKey === 'string' ? raw.sync.supabaseKey.trim() : '';
       base.sync.supabaseUrl = rUrl || base.sync.supabaseUrl;
       base.sync.supabaseKey = rKey || base.sync.supabaseKey;
-      base.sync.familyCode = typeof raw.sync.familyCode === 'string' ? raw.sync.familyCode.trim().toUpperCase().slice(0, 24) : '';
+      base.sync.familyCode = typeof raw.sync.familyCode === 'string' ? raw.sync.familyCode.trim().toUpperCase().slice(0, 40) : '';
       base.sync.lastSyncMs = isFinite(Number(raw.sync.lastSyncMs)) && Number(raw.sync.lastSyncMs) > 0 ? Number(raw.sync.lastSyncMs) : null;
     }
 

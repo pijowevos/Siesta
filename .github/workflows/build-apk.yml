@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & Google Play AAB
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
       - name: Copy web assets and launcher icons into Android project
         run: |
           mkdir -p android/app/src/main/assets
-          cp index.html manifest.webmanifest sw.js android/app/src/main/assets/
+          cp index.html privacy.html manifest.webmanifest sw.js android/app/src/main/assets/
           cp -r css js icons android/app/src/main/assets/
 
           mkdir -p android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi
@@ -33,7 +33,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
       - name: Build Debug APK
         run: gradle -p android assembleDebug
@@ -48,3 +48,38 @@ jobs:
         with:
           name: Siesta-apk
           path: dist/Siesta.apk
+
+      - name: Decode optional Release Keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > /tmp/siesta-release.jks
+            echo "path=/tmp/siesta-release.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release AAB (Google Play)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle -p android bundleRelease
+
+      - name: Package Siesta-release.aab
+        run: |
+          mkdir -p dist
+          if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
+            cp android/app/build/outputs/bundle/release/app-release.aab dist/Siesta-release.aab
+          else
+            cp android/app/build/outputs/bundle/release/app-release-unsigned.aab dist/Siesta-release.aab
+          fi
+
+      - name: Upload Siesta-play-aab artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Siesta-play-aab
+          path: dist/Siesta-release.aab
