@@ -1813,3 +1813,86 @@ button, input, select, textarea {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+.help-icon-btn {
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.guide-hero-ico {
+  width: 52px;
+  height: 52px;
+  margin: 4px auto 0;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+}
+
+.guide-step-title {
+  font-size: 17px;
+  font-weight: 700;
+  text-align: center;
+  margin: 2px 0 0;
+}
+
+.guide-step-sub {
+  font-size: 13px;
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 1.4;
+}
+
+.guide-bullets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guide-bullet {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.guide-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.guide-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: var(--border);
+  cursor: pointer;
+  transition: width 0.15s ease, background 0.15s ease;
+}
+
+.guide-dot.is-active {
+  width: 22px;
+  background: var(--accent);
+}
+
+.guide-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.guide-footer .btn-block,
+.guide-footer .primary-cta {
+  width: auto;
+  flex: 1;
+}

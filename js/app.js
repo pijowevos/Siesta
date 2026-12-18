@@ -36,6 +36,7 @@
     showWhy: false,
     showForgot: false,
     showDayTags: false,
+    guideAutoChecked: false,
     sim: { open: false, startOffsetMin: 0, durOffsetMin: 0 }
   };
 
@@ -272,6 +273,7 @@
           '</div>' +
           '<button type="submit" class="primary-cta">Empezar</button>' +
         '</form>' +
+        '<button type="button" class="btn-block" data-action="open-guide">' + esc(tr('open_guide_btn')) + '</button>' +
         '<button type="button" class="btn-block" data-action="open-bdb-import">📥 Importar historial desde Baby Daybook</button>' +
         '<button type="button" class="btn-block" data-action="load-demo">Probar con datos de ejemplo (Leo, 7 meses)</button>' +
       '</main>'
@@ -305,6 +307,7 @@
                 '<button type="button" class="icon-btn" data-action="next-day" aria-label="Día siguiente"' + nextDisabled + '>›</button>' +
               '</div>'
             : '') +
+          '<button type="button" class="theme-toggle-btn help-icon-btn" data-action="open-guide" aria-label="' + esc(tr('help_btn_label')) + '">?</button>' +
           '<button type="button" class="theme-toggle-btn" data-action="toggle-theme" aria-label="Cambiar tema">' + themeIcon + '</button>' +
         '</div>' +
       '</header>'
@@ -1180,6 +1183,7 @@
       '<section class="card-panel form-stack">' +
         '<div class="panel-title">' + esc(tr('sec_privacy')) + '</div>' +
         '<div class="panel-sub">Las predicciones de Siesta son orientativas y no sustituyen el consejo de tu pediatra. Sin anuncios ni rastreadores.</div>' +
+        '<button type="button" class="btn-block" data-action="open-guide">' + esc(tr('settings_guide_btn')) + '</button>' +
         '<a class="btn-block" href="privacy.html" style="text-decoration:none">📄 Política de privacidad y uso de datos</a>' +
       '</section>'
     );
@@ -1436,9 +1440,54 @@
     );
   }
 
+  function renderGuideModal() {
+    var m = ui.modal || {};
+    var step = Math.max(0, Math.min(3, Number(m.step) || 0));
+    var steps = [
+      { ico: '🌙', k: 'guide_s1' },
+      { ico: '⏱️', k: 'guide_s2' },
+      { ico: '✨', k: 'guide_s3' },
+      { ico: '👨‍👩‍👦', k: 'guide_s4' }
+    ];
+    var cur = steps[step];
+    var dotsHtml = steps.map(function (s, idx) {
+      return '<button type="button" class="guide-dot ' + (idx === step ? 'is-active' : '') + '" data-action="guide-goto" data-step="' + idx + '" aria-label="' + (idx + 1) + ' / ' + steps.length + '"></button>';
+    }).join('');
+
+    return (
+      '<div class="modal-backdrop" data-action="close-modal-backdrop">' +
+        '<div class="modal-sheet" role="dialog" aria-modal="true" aria-label="' + esc(tr('guide_header')) + '">' +
+          '<div class="sheet-handle"></div>' +
+          '<div class="sheet-header">' +
+            '<h2 class="sheet-title">' + esc(tr('guide_header')) + ' <span class="panel-sub">(' + (step + 1) + ' / ' + steps.length + ')</span></h2>' +
+            '<button type="button" class="icon-btn" data-action="close-guide" aria-label="Cerrar">✕</button>' +
+          '</div>' +
+          '<div class="guide-hero-ico" aria-hidden="true">' + cur.ico + '</div>' +
+          '<div class="guide-step-title">' + esc(tr(cur.k + '_title')) + '</div>' +
+          '<div class="guide-step-sub">' + esc(tr(cur.k + '_sub')) + '</div>' +
+          '<div class="guide-bullets">' +
+            '<div class="guide-bullet">' + esc(tr(cur.k + '_b1')) + '</div>' +
+            '<div class="guide-bullet">' + esc(tr(cur.k + '_b2')) + '</div>' +
+            '<div class="guide-bullet">' + esc(tr(cur.k + '_b3')) + '</div>' +
+          '</div>' +
+          '<div class="guide-dots">' + dotsHtml + '</div>' +
+          '<div class="guide-footer">' +
+            (step === 0
+              ? '<button type="button" class="btn-block" data-action="close-guide">' + esc(tr('guide_skip')) + '</button>'
+              : '<button type="button" class="btn-block" data-action="guide-prev">' + esc(tr('guide_prev')) + '</button>') +
+            (step < steps.length - 1
+              ? '<button type="button" class="primary-cta" data-action="guide-next">' + esc(tr('guide_next')) + '</button>'
+              : '<button type="button" class="primary-cta" data-action="close-guide">' + esc(tr('guide_done')) + '</button>') +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function renderModal(state) {
     var m = ui.modal;
     if (!m) return '';
+    if (m.mode === 'guide') return renderGuideModal();
     if (m.mode === 'import-bdb') return renderBdbImportModal(state);
     if (m.mode === 'pediatric-report') return renderPediatricReportModal(state);
     if (m.mode === 'baby-switcher') return renderBabySwitcherModal(state);
@@ -1634,6 +1683,43 @@
     if (!action) return;
 
     var state = S.load();
+
+    if (action === 'open-guide') {
+      ui.modal = { mode: 'guide', step: 0 };
+      render();
+      return;
+    }
+
+    if (action === 'guide-next') {
+      if (ui.modal && ui.modal.mode === 'guide') {
+        ui.modal.step = Math.min(3, (Number(ui.modal.step) || 0) + 1);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'guide-prev') {
+      if (ui.modal && ui.modal.mode === 'guide') {
+        ui.modal.step = Math.max(0, (Number(ui.modal.step) || 0) - 1);
+        render();
+      }
+      return;
+    }
+
+    if (action === 'guide-goto') {
+      if (ui.modal && ui.modal.mode === 'guide') {
+        ui.modal.step = Math.max(0, Math.min(3, parseInt(target.getAttribute('data-step') || '0', 10) || 0));
+        render();
+      }
+      return;
+    }
+
+    if (action === 'close-guide') {
+      S.updateSettings({ tourDone: true });
+      ui.modal = null;
+      render();
+      return;
+    }
 
     if (action === 'load-demo') {
       S.loadDemoData(Date.now());
@@ -2697,6 +2783,9 @@
     document.addEventListener('click', function (ev) {
       var backdrop = ev.target.closest('[data-action="close-modal-backdrop"]');
       if (backdrop && ev.target === backdrop) {
+        if (ui.modal && ui.modal.mode === 'guide') {
+          S.updateSettings({ tourDone: true });
+        }
         ui.modal = null;
         render();
         return;
@@ -2818,6 +2907,10 @@
             ui.tab = 'hoy';
             var bNameJoin = (res.state.profile && res.state.profile.name) ? res.state.profile.name : 'tu bebé';
             showToast('¡Conectado! Datos de ' + bNameJoin + ' cargados', false);
+            if (!S.load().settings.tourDone) {
+              ui.modal = { mode: 'guide', step: 0 };
+              ui.guideAutoChecked = true;
+            }
             render();
           } else {
             if (joinBtn) {
@@ -2864,6 +2957,10 @@
         if (wake) {
           var tk = E.toLocalDateKey(Date.now());
           S.addEntry({ type: 'wake', startMs: E.timeStringToMs(tk, wake) });
+        }
+        if (!S.load().settings.tourDone) {
+          ui.modal = { mode: 'guide', step: 0 };
+          ui.guideAutoChecked = true;
         }
         render();
         return;
@@ -2989,6 +3086,12 @@
         birthDate: ''
       };
     }
+    if (search.indexOf('guide=1') !== -1) {
+      ui.modal = { mode: 'guide', step: 0 };
+      ui.guideAutoChecked = true;
+    } else if (search.indexOf('demo=1') !== -1) {
+      ui.guideAutoChecked = true;
+    }
 
     ui.lastActiveSig = getActiveSignature(S.load().activeSession);
     handleIncomingHash();
@@ -3008,6 +3111,11 @@
           stopActiveFromNative(pendingStopMs);
         }
       } catch (e) {}
+    }
+    var stBoot = S.load();
+    if (!ui.guideAutoChecked && !ui.modal && stBoot.profile.birthDate && !stBoot.settings.tourDone) {
+      ui.modal = { mode: 'guide', step: 0 };
+      ui.guideAutoChecked = true;
     }
     render();
     registerSW();

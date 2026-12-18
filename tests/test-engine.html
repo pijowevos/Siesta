@@ -833,6 +833,17 @@
       window.SiestaI18n.setLang('es');
       assert(window.SiestaI18n.getLang() === 'es' && window.SiestaI18n.t('nav_today') === 'Hoy', 'SiestaI18n restores Spanish language cleanly');
 
+      // 27. Startup Assistant & Quick Guide tourDone + ES/EN copy
+      S.resetAll();
+      assert(S.load().settings.tourDone === false, 'settings.tourDone defaults to false on fresh reset');
+      S.updateSettings({ tourDone: true });
+      assert(S.load().settings.tourDone === true, 'S.updateSettings persists tourDone = true');
+      window.SiestaI18n.setLang('es');
+      var esGuideOk = window.SiestaI18n.t('guide_header') === 'Guía rápida de Siesta' && window.SiestaI18n.t('guide_done') === '¡Entendido, empezar!';
+      window.SiestaI18n.setLang('en');
+      var enGuideOk = window.SiestaI18n.t('guide_header') === 'Siesta Quick Guide' && window.SiestaI18n.t('guide_done') === 'Got it, let’s go!';
+      assert(esGuideOk && enGuideOk, 'SiestaI18n resolves quick guide strings in both ES and EN');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

@@ -46,6 +46,7 @@
       settings: {
         theme: 'auto',
         lang: 'auto',
+        tourDone: false,
         remindersEnabled: false,
         reminderLeadMin: 15,
         timelineView: 'scale',
@@ -198,6 +199,7 @@
       if (raw.settings.lang === 'auto' || raw.settings.lang === 'es' || raw.settings.lang === 'en') {
         base.settings.lang = raw.settings.lang;
       }
+      base.settings.tourDone = Boolean(raw.settings.tourDone);
       base.settings.remindersEnabled = Boolean(raw.settings.remindersEnabled);
       var rl = Number(raw.settings.reminderLeadMin);
       if (rl === 5 || rl === 10 || rl === 15 || rl === 20) {
