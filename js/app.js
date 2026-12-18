@@ -21,10 +21,13 @@
     recentNapFeedback: null,
     notifiedKeys: {},
     pushSubscribed: false,
-    lastActiveSig: null
+    lastActiveSig: null,
+    showWhy: false,
+    sim: { open: false, startOffsetMin: 0, durOffsetMin: 0 }
   };
 
   var currentSchedule = null;
+  var lastScheduledReminderKey = '';
 
   function isEditingText() {
     var el = document.activeElement;
@@ -53,6 +56,75 @@
         nativeBridge.clearActiveSleep();
       }
     } catch (e) {}
+  }
+
+  function syncScheduledReminder(state, schedule) {
+    var nativeBridge = global.SiestaNative;
+    if (!nativeBridge || typeof nativeBridge.scheduleReminder !== 'function') return;
+    try {
+      if (!state || !state.settings || !state.settings.remindersEnabled || !schedule || !schedule.isToday || schedule.mode !== 'awake' || !schedule.nextEvent) {
+        if (lastScheduledReminderKey !== '' && typeof nativeBridge.cancelReminder === 'function') {
+          nativeBridge.cancelReminder();
+          lastScheduledReminderKey = '';
+        }
+        return;
+      }
+      var lead = Number(state.settings.reminderLeadMin) || 15;
+      var triggerMs = Math.round(schedule.nextEvent.idealMs - lead * E.MIN_MS);
+      if (triggerMs <= Date.now() + 30000) {
+        if (lastScheduledReminderKey !== '' && typeof nativeBridge.cancelReminder === 'function') {
+          nativeBridge.cancelReminder();
+          lastScheduledReminderKey = '';
+        }
+        return;
+      }
+      var key = String(triggerMs) + '|' + String(schedule.nextEvent.label || '');
+      if (key === lastScheduledReminderKey) return;
+      lastScheduledReminderKey = key;
+      var title = '✨ ' + schedule.nextEvent.label + ' en ' + lead + 'm';
+      var body = 'Hora estimada: ' + E.formatTime(schedule.nextEvent.idealMs) + ' · Prepara la rutina';
+      nativeBridge.scheduleReminder(triggerMs, title, body);
+    } catch (e) {}
+  }
+
+  function fireLocalNotification(title, body, tag) {
+    if (global.SiestaNative && typeof global.SiestaNative.notifyEvent === 'function') {
+      try {
+        global.SiestaNative.notifyEvent(title, body);
+        return Promise.resolve(true);
+      } catch (e) {}
+    }
+    var opts = {
+      body: body,
+      icon: 'icons/icon-192.png',
+      badge: 'icons/icon-192.png',
+      tag: tag || 'siesta-alert',
+      renotify: true
+    };
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistration === 'function') {
+      return navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (reg && typeof reg.showNotification === 'function') {
+          return reg.showNotification(title, opts).then(function () { return true; });
+        }
+        if (typeof global.Notification !== 'undefined' && global.Notification.permission === 'granted') {
+          new global.Notification(title, opts);
+          return true;
+        }
+        return false;
+      }).catch(function () {
+        if (typeof global.Notification !== 'undefined' && global.Notification.permission === 'granted') {
+          try { new global.Notification(title, opts); return true; } catch (e) {}
+        }
+        return false;
+      });
+    }
+    if (typeof global.Notification !== 'undefined' && global.Notification.permission === 'granted') {
+      try {
+        new global.Notification(title, opts);
+        return Promise.resolve(true);
+      } catch (e) {}
+    }
+    return Promise.resolve(false);
   }
 
   function notifyLocalPartnerChange(prevSig, nextState) {
@@ -302,7 +374,20 @@
           '<button type="button" class="ghost-btn" data-action="nudge-active" data-delta="-5">-5m inicio</button>' +
           '<button type="button" class="ghost-btn" data-action="edit-active">Editar</button>' +
           '<button type="button" class="ghost-btn danger" data-action="cancel-active">Cancelar</button>' +
-        '</div>';
+        '</div>' +
+        (isNight
+          ? '<div class="night-wake-bar">' +
+              '<div class="panel-head">' +
+                '<span class="panel-sub">Desvelos esta noche</span>' +
+                '<span class="panel-sub tabular">' + (Number(active.nightWakes) || 0) + ' desp. · ' + (Number(active.awakeMinutes) || 0) + 'm</span>' +
+              '</div>' +
+              '<div class="nudge-row">' +
+                '<button type="button" class="nudge-btn" data-action="log-night-wake" data-min="10">+10m desvelo</button>' +
+                '<button type="button" class="nudge-btn" data-action="log-night-wake" data-min="20">+20m desvelo</button>' +
+                '<button type="button" class="nudge-btn" data-action="log-night-wake" data-min="30">+30m desvelo</button>' +
+              '</div>' +
+            '</div>'
+          : '');
     } else if (mode === 'night_logged') {
       ringHtml = C.renderWakeRing({
         progressPct: 100,
@@ -353,6 +438,19 @@
           routineCue = '<div class="routine-cue">💛 Ventana superada: ambiente muy tranquilo y sin estímulos</div>';
         }
 
+        var breakdownHtml = '';
+        if (ui.showWhy && ev.breakdown && ev.breakdown.length > 0) {
+          var bRows = ev.breakdown.map(function (b) {
+            var bVal = b.isBase ? E.formatDuration(b.min) : ((b.min > 0 ? '+' : '') + b.min + 'm');
+            return '<div class="why-item"><span>' + esc(b.label) + '</span><span class="tabular">' + esc(bVal) + '</span></div>';
+          }).join('');
+          breakdownHtml =
+            '<div class="why-breakdown">' +
+              bRows +
+              '<div class="why-item is-total"><span>Ventana final</span><span class="tabular">' + esc(E.formatDuration(ev.wakeWindowMin)) + '</span></div>' +
+            '</div>';
+        }
+
         sweetHtml =
           '<div class="' + panelClass + '">' +
             '<div class="sweetspot-top">' +
@@ -363,7 +461,11 @@
               '<span>SweetSpot: ' + E.formatTime(ev.windowStartMs) + ' – ' + E.formatTime(ev.windowEndMs) + '</span>' +
               (ev.expectedDurMin ? '<span>~' + E.formatDuration(ev.expectedDurMin) + '</span>' : '') +
             '</div>' +
-            '<div class="reason-pill">✨ ' + esc(reasonText) + '</div>' +
+            '<div class="why-row-wrap">' +
+              '<div class="reason-pill">✨ ' + esc(reasonText) + '</div>' +
+              '<button type="button" class="why-toggle-btn" data-action="toggle-why">' + (ui.showWhy ? 'Ocultar' : '¿Por qué?') + '</button>' +
+            '</div>' +
+            breakdownHtml +
             routineCue +
           '</div>';
       }
@@ -399,6 +501,7 @@
       buttons += '<button type="button" class="nap-pill ' + (active ? 'is-active' : '') + '" data-action="set-day-naps" data-naps="' + n + '">' + n + '</button>';
     }
     var viewMode = (state.settings && state.settings.timelineView) || 'scale';
+    var canSim = schedule.isToday && schedule.mode === 'awake';
     return (
       '<div class="section-bar">' +
         '<span class="section-title">Plan del día</span>' +
@@ -407,10 +510,39 @@
       '<div class="section-bar">' +
         '<span class="panel-sub">Vista del día</span>' +
         '<div class="nap-count-pills" role="group" aria-label="Modo de vista">' +
+          (canSim ? '<button type="button" class="nap-pill ' + (ui.sim.open ? 'is-active' : '') + '" data-action="toggle-sim">🔮 Simular</button>' : '') +
           '<button type="button" class="nap-pill ' + (viewMode === 'scale' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="scale">Escala</button>' +
           '<button type="button" class="nap-pill ' + (viewMode === 'list' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="list">Lista</button>' +
         '</div>' +
       '</div>'
+    );
+  }
+
+  function renderSimBar(schedule) {
+    if (!ui.sim.open || !schedule.isToday || schedule.mode !== 'awake') return '';
+    var sOff = ui.sim.startOffsetMin || 0;
+    var dOff = ui.sim.durOffsetMin || 0;
+    var sOpts = [-30, -15, 0, 15, 30].map(function (v) {
+      var lbl = v === 0 ? 'Normal' : ((v > 0 ? '+' : '') + v + 'm');
+      return '<button type="button" class="nap-pill ' + (sOff === v ? 'is-active' : '') + '" data-action="sim-start" data-val="' + v + '">' + lbl + '</button>';
+    }).join('');
+    var dOpts = [
+      { v: -25, l: 'Corta (-25m)' },
+      { v: 0, l: 'Normal' },
+      { v: 25, l: 'Larga (+25m)' }
+    ].map(function (o) {
+      return '<button type="button" class="nap-pill ' + (dOff === o.v ? 'is-active' : '') + '" data-action="sim-dur" data-val="' + o.v + '">' + o.l + '</button>';
+    }).join('');
+
+    return (
+      '<section class="sim-bar">' +
+        '<div class="sim-row">' +
+          '<span class="panel-sub"><strong>🔮 Simulación</strong> · No modifica tus registros</span>' +
+          '<button type="button" class="nudge-btn" data-action="sim-reset">Restablecer</button>' +
+        '</div>' +
+        '<div class="sim-row"><span class="panel-sub">Si empieza:</span><div class="nap-count-pills">' + sOpts + '</div></div>' +
+        '<div class="sim-row"><span class="panel-sub">Duración:</span><div class="nap-count-pills">' + dOpts + '</div></div>' +
+      '</section>'
     );
   }
 
@@ -529,6 +661,7 @@
                   '<span class="tl-time">' + E.formatTime(item.startMs) + (item.endMs ? ' – ' + E.formatTime(item.endMs) : '') + '</span>' +
                 '</div>' +
                 '<div class="tl-meta"><span>Última vigilia: ' + E.formatDuration(item.priorWakeMin) + '</span></div>' +
+                ((item.entry.awakeMinutes > 0) ? '<div class="tl-tags"><span class="tag amber">🌙 ' + item.entry.awakeMinutes + 'm desvelo</span></div>' : '') +
               '</button>' +
             '</div>';
         } else if (item.status === 'active') {
@@ -589,7 +722,10 @@
   }
 
   function renderHoyTab(state) {
-    currentSchedule = E.predictDaySchedule(ui.selectedDayKey, state, Date.now());
+    var simOpts = (ui.sim.open && (ui.sim.startOffsetMin || ui.sim.durOffsetMin))
+      ? { startOffsetMin: ui.sim.startOffsetMin, durOffsetMin: ui.sim.durOffsetMin }
+      : null;
+    currentSchedule = E.predictDaySchedule(ui.selectedDayKey, state, Date.now(), simOpts);
     var viewMode = (state.settings && state.settings.timelineView) || 'scale';
     var debtHtml = currentSchedule.sleepDebtAlert
       ? '<div class="debt-alert-banner">⚡ Deuda de sueño hoy (-' + currentSchedule.sleepDebtAlert.deficitMin + 'm): ventanas ajustadas para evitar sobrecansancio.</div>'
@@ -604,6 +740,7 @@
       renderHeroCard(state, currentSchedule) +
       debtHtml +
       renderNapCountSelector(state, currentSchedule) +
+      renderSimBar(currentSchedule) +
       bodyTimeline
     );
   }
@@ -657,6 +794,47 @@
         '<div class="kpi-card"><span class="kpi-val">' + (stats.avgTotalNapMin ? E.formatDuration(stats.avgTotalNapMin) : '—') + '</span><span class="kpi-lbl">Diurno / día</span></div>' +
         '<div class="kpi-card"><span class="kpi-val">' + (stats.avgSingleNapMin ? E.formatDuration(stats.avgSingleNapMin) : '—') + '</span><span class="kpi-lbl">Siesta media</span></div>' +
       '</div>' +
+      (function () {
+        var insights = E.computeInsights(state.entries, state.profile.birthDate, ui.statsDays, Date.now());
+        var rows = [];
+        if (insights.placeStats && insights.placeStats.length > 0) {
+          var maxPlace = insights.placeStats[0].avgDurMin || 1;
+          var placeHtml = insights.placeStats.slice(0, 4).map(function (ps) {
+            var pct = Math.max(12, Math.min(100, Math.round((ps.avgDurMin / maxPlace) * 100)));
+            return (
+              '<div class="insight-item">' +
+                '<div class="insight-row-top">' +
+                  '<span>' + esc(ps.place) + ' <span class="panel-sub">(' + ps.count + ')</span></span>' +
+                  '<strong class="tabular">' + E.formatDuration(ps.avgDurMin) + ' media</strong>' +
+                '</div>' +
+                '<div class="insight-bar-track"><div class="insight-bar-fill" style="width:' + pct + '%"></div></div>' +
+              '</div>'
+            );
+          }).join('');
+          rows.push(placeHtml);
+        }
+        if (insights.bestNapWWMin) {
+          rows.push('<div class="ww-row"><span>✨ Mejor ventana para siestas tranquilas</span><strong class="tabular">~' + E.formatDuration(insights.bestNapWWMin) + '</strong></div>');
+        }
+        if (insights.avgTotal24hMin) {
+          rows.push(
+            '<div class="ww-row">' +
+              '<span>🛌 Sueño total en 24h</span>' +
+              '<span class="tabular"><strong>' + E.formatDuration(insights.avgTotal24hMin) + '</strong> <span class="panel-sub">(ref. ' + E.formatDuration(insights.recommended24hMin) + '–' + E.formatDuration(insights.recommended24hMax) + ')</span></span>' +
+            '</div>'
+          );
+        }
+        if (insights.roughNightsCount > 0) {
+          rows.push('<div class="ww-row"><span>🌙 Noches movidas registradas</span><strong class="tabular">' + insights.roughNightsCount + (insights.avgNightAwakeMin ? (' (~' + insights.avgNightAwakeMin + 'm desvelo)') : '') + '</strong></div>');
+        }
+        if (rows.length === 0) return '';
+        return (
+          '<section class="card-panel">' +
+            '<div class="panel-head"><span class="panel-title">💡 Patrones detectados</span><span class="panel-sub">Últimos ' + ui.statsDays + ' días</span></div>' +
+            '<div class="insight-list">' + rows.join('') + '</div>' +
+          '</section>'
+        );
+      })() +
       '<section class="card-panel">' +
         '<div class="panel-head">' +
           '<span class="panel-title">Ritmo diario</span>' +
@@ -758,11 +936,49 @@
         '<button type="button" class="btn-block" data-action="toggle-noise-autostop">' +
           (s.noiseAutoStop ? '🔈 Parar ruido blanco al terminar siesta: Sí' : '🔈 Parar ruido blanco al terminar siesta: No') +
         '</button>' +
-        (notifSupported
-          ? '<button type="button" class="btn-block" data-action="toggle-reminders">' +
-              (s.remindersEnabled ? '🔔 Avisos SweetSpot activados (toca para desactivar)' : '🔕 Activar aviso 15m antes de la siesta (con la web abierta)') +
-            '</button>'
-          : '<div class="panel-sub">Este navegador no soporta notificaciones web en primer plano.</div>') +
+      '</section>' +
+      '<section class="card-panel form-stack">' +
+        '<div class="panel-title">🔔 Notificaciones y avisos</div>' +
+        (function () {
+          var isAndroidApp = Boolean(global.SiestaNative);
+          var leadMin = Number(s.reminderLeadMin) || 15;
+          var leadPills = [5, 10, 15, 20].map(function (mVal) {
+            return '<button type="button" class="nap-pill ' + (leadMin === mVal ? 'is-active' : '') + '" data-action="set-reminder-lead" data-min="' + mVal + '">' + mVal + 'm antes</button>';
+          }).join('');
+          var remHtml = (notifSupported || isAndroidApp)
+            ? '<button type="button" class="btn-block ' + (s.remindersEnabled ? 'primary' : '') + '" data-action="toggle-reminders">' +
+                (s.remindersEnabled ? '🔔 Recordatorio SweetSpot activado' : '🔕 Activar recordatorio antes de cada siesta') +
+              '</button>' +
+              (s.remindersEnabled ? '<div class="nap-count-pills" style="align-self:flex-start">' + leadPills + '</div>' : '')
+            : '<div class="panel-sub">Este navegador no soporta recordatorios web.</div>';
+
+          var partnerPushHtml = '';
+          if (global.SiestaNative && typeof global.SiestaNative.hasNotificationPermission === 'function') {
+            var hasPerm = false;
+            try { hasPerm = Boolean(global.SiestaNative.hasNotificationPermission()); } catch (e) {}
+            partnerPushHtml = hasPerm
+              ? '<div class="panel-sub" style="color:var(--mint)">✓ Cronómetro fijo con botón Despertó y avisos de alarma offline activados en Android</div>'
+              : '<button type="button" class="btn-block" data-action="request-native-notif">🔔 Permitir notificaciones y cronómetro fijo (Android)</button>';
+          } else if (Y && Y.isPushSupported()) {
+            if (sy.enabled) {
+              partnerPushHtml =
+                '<button type="button" class="btn-block ' + (ui.pushSubscribed ? '' : 'primary') + '" data-action="toggle-push">' +
+                  (ui.pushSubscribed ? '📲 Avisos Push en pareja (app cerrada): Activados' : '🔕 Activar avisos Push en pareja (app cerrada)') +
+                '</button>';
+            } else {
+              partnerPushHtml = '<div class="panel-sub">Conecta tu código de familia abajo para activar avisos Push cuando tu pareja registre una siesta.</div>';
+            }
+          } else {
+            var isIOS = /iPhone|iPad|iPod/i.test((navigator && navigator.userAgent) || '');
+            var isStandalone = Boolean(global.navigator && global.navigator.standalone) || (global.matchMedia && global.matchMedia('(display-mode: standalone)').matches);
+            if (isIOS && !isStandalone) {
+              partnerPushHtml = '<div class="panel-sub">📱 En iPhone: añade Siesta a tu <strong>Pantalla de inicio</strong> (Safari → Compartir) y ábrela desde ahí para activar avisos Push.</div>';
+            }
+          }
+
+          return remHtml + partnerPushHtml +
+            '<button type="button" class="btn-block" data-action="test-notification">📣 Probar notificación ahora</button>';
+        })() +
       '</section>' +
       '<section class="card-panel form-stack">' +
         '<div class="panel-head">' +
@@ -782,31 +998,6 @@
           '<button type="button" class="btn-block" data-action="copy-pair-link">🔗 Enlace pareja</button>' +
         '</div>' +
         '<button type="button" class="btn-block" data-action="share-snapshot">📤 Compartir estado puntual (WhatsApp)</button>' +
-        (function () {
-          if (global.SiestaNative && typeof global.SiestaNative.hasNotificationPermission === 'function') {
-            var hasPerm = false;
-            try { hasPerm = Boolean(global.SiestaNative.hasNotificationPermission()); } catch (e) {}
-            return hasPerm
-              ? '<div class="panel-sub" style="color:var(--accent)">✓ Contador fijo en barra de notificaciones Android activado</div>'
-              : '<button type="button" class="btn-block" data-action="request-native-notif">🔔 Permitir contador fijo en barra de notificaciones (Android)</button>';
-          }
-          if (Y && Y.isPushSupported()) {
-            if (sy.enabled) {
-              return (
-                '<button type="button" class="btn-block ' + (ui.pushSubscribed ? '' : 'primary') + '" data-action="toggle-push">' +
-                  (ui.pushSubscribed ? '🔔 Avisos Push (app cerrada): Activados' : '🔕 Activar avisos Push en este móvil (app cerrada)') +
-                '</button>'
-              );
-            }
-            return '<div class="panel-sub">Conecta primero el código de familia para activar avisos Push cuando la app esté cerrada.</div>';
-          }
-          var isIOS = /iPhone|iPad|iPod/i.test((navigator && navigator.userAgent) || '');
-          var isStandalone = Boolean(global.navigator && global.navigator.standalone) || (global.matchMedia && global.matchMedia('(display-mode: standalone)').matches);
-          if (isIOS && !isStandalone) {
-            return '<div class="panel-sub">📱 En iPhone: añade Siesta a tu <strong>Pantalla de inicio</strong> (desde Safari → Compartir) y ábrela desde ese icono para activar avisos Push.</div>';
-          }
-          return '';
-        })() +
         '<details>' +
           '<summary class="panel-sub" style="cursor:pointer">Servidor Supabase (ya configurado ✓)</summary>' +
           '<div class="form-stack" style="margin-top:10px">' +
@@ -1061,7 +1252,10 @@
           durBadge +
           overlapHtml +
           (!isWake
-            ? '<div class="field"><label>Lugar</label><div class="wake-chips">' + placeChips + '</div></div>' +
+            ? (m.type === 'night'
+                ? '<div class="field"><label for="m-awake-min">Minutos desvelado de noche (opcional)</label><input id="m-awake-min" class="input" type="number" min="0" max="360" value="' + esc(Number(m.awakeMinutes) || 0) + '" placeholder="Ej. 30"></div>'
+                : '') +
+              '<div class="field"><label>Lugar</label><div class="wake-chips">' + placeChips + '</div></div>' +
               '<div class="field"><label>Cómo durmió</label><div class="wake-chips">' + qualChips + '</div></div>' +
               '<div class="field"><label for="m-note">Nota (opcional)</label><input id="m-note" class="input" type="text" maxlength="80" value="' + esc(m.note) + '" placeholder="Ej. Se durmió enseguida"></div>'
             : '') +
@@ -1097,6 +1291,7 @@
     ui.lastActiveSig = getActiveSignature(state.activeSession);
 
     if (!state.profile.birthDate) {
+      syncScheduledReminder(state, null);
       root.innerHTML = renderOnboarding(state) + renderModal(state);
       renderToastOnly();
       return;
@@ -1106,6 +1301,11 @@
     if (ui.tab === 'hoy') content = renderHoyTab(state);
     else if (ui.tab === 'resumen') content = renderResumenTab(state);
     else content = renderAjustesTab(state);
+
+    var schedForReminder = (ui.tab === 'hoy' && currentSchedule && currentSchedule.isToday)
+      ? currentSchedule
+      : E.predictDaySchedule(E.toLocalDateKey(Date.now()), state, Date.now());
+    syncScheduledReminder(state, schedForReminder);
 
     root.innerHTML =
       '<main class="app-main">' +
@@ -1134,7 +1334,9 @@
       endTime: E.msToTimeString(defEnd),
       place: opts.place || '',
       quality: opts.quality || '',
-      note: opts.note || ''
+      note: opts.note || '',
+      awakeMinutes: Number(opts.awakeMinutes) || 0,
+      nightWakes: Number(opts.nightWakes) || 0
     };
     render();
   }
@@ -1146,11 +1348,13 @@
     var ed = document.getElementById('m-end-date');
     var et = document.getElementById('m-end-time');
     var nt = document.getElementById('m-note');
+    var aw = document.getElementById('m-awake-min');
     if (sd) ui.modal.startDate = sd.value;
     if (st) ui.modal.startTime = st.value;
     if (ed) ui.modal.endDate = ed.value;
     if (et) ui.modal.endTime = et.value;
     if (nt) ui.modal.note = nt.value;
+    if (aw) ui.modal.awakeMinutes = Math.max(0, Math.min(360, parseInt(aw.value || '0', 10) || 0));
   }
 
   function handleAction(target) {
@@ -1431,8 +1635,52 @@
       return;
     }
 
+    if (action === 'toggle-why') {
+      ui.showWhy = !ui.showWhy;
+      render();
+      return;
+    }
+
+    if (action === 'toggle-sim') {
+      ui.sim.open = !ui.sim.open;
+      render();
+      return;
+    }
+
+    if (action === 'sim-start') {
+      ui.sim.startOffsetMin = parseInt(target.getAttribute('data-val') || '0', 10) || 0;
+      render();
+      return;
+    }
+
+    if (action === 'sim-dur') {
+      ui.sim.durOffsetMin = parseInt(target.getAttribute('data-val') || '0', 10) || 0;
+      render();
+      return;
+    }
+
+    if (action === 'sim-reset') {
+      ui.sim.startOffsetMin = 0;
+      ui.sim.durOffsetMin = 0;
+      render();
+      return;
+    }
+
+    if (action === 'log-night-wake') {
+      var wMin = parseInt(target.getAttribute('data-min') || '15', 10) || 15;
+      S.logActiveNightWake(wMin);
+      showToast('Desvelo nocturno añadido (+' + wMin + 'm)', false);
+      if (Y) {
+        var bNameWakeLog = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('🌙 Desvelo de ' + bNameWakeLog, '+' + wMin + 'm anotados');
+      }
+      render();
+      return;
+    }
+
     if (action === 'prev-day') {
       ui.selectedDayKey = E.addDaysToKey(ui.selectedDayKey, -1);
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
       render();
       return;
     }
@@ -1441,6 +1689,7 @@
       var tk = E.toLocalDateKey(Date.now());
       if (ui.selectedDayKey < tk) {
         ui.selectedDayKey = E.addDaysToKey(ui.selectedDayKey, 1);
+        ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
         render();
       }
       return;
@@ -1448,13 +1697,19 @@
 
     if (action === 'go-today') {
       ui.selectedDayKey = E.toLocalDateKey(Date.now());
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
       render();
       return;
     }
 
     if (action === 'quick-wake') {
       var off = parseInt(target.getAttribute('data-offset') || '0', 10);
-      S.addEntry({ type: 'wake', startMs: Date.now() + off * E.MIN_MS });
+      var wakeMsQ = Date.now() + off * E.MIN_MS;
+      S.addEntry({ type: 'wake', startMs: wakeMsQ });
+      if (Y) {
+        var bNameQW = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('☀️ ' + bNameQW + ' despertó', 'Inicio del día a las ' + E.formatTime(wakeMsQ));
+      }
       showToast('Despertar registrado', false);
       render();
       return;
@@ -1463,6 +1718,10 @@
     if (action === 'quick-wake-fixed') {
       var tStr = target.getAttribute('data-time') || '07:00';
       S.addEntry({ type: 'wake', startMs: E.timeStringToMs(ui.selectedDayKey, tStr) });
+      if (Y) {
+        var bNameQWF = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('☀️ ' + bNameQWF + ' despertó', 'Inicio del día a las ' + tStr);
+      }
       showToast('Despertar guardado a las ' + tStr, false);
       render();
       return;
@@ -1470,6 +1729,7 @@
 
     if (action === 'start-nap') {
       var nowNapMs = Date.now();
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
       S.startSession('nap', nowNapMs);
       ui.lastActiveSig = getActiveSignature(S.load().activeSession);
       if (Y) {
@@ -1483,6 +1743,7 @@
 
     if (action === 'start-night') {
       var nowNightMs = Date.now();
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
       S.startSession('night', nowNightMs);
       ui.lastActiveSig = getActiveSignature(S.load().activeSession);
       if (Y) {
@@ -1495,28 +1756,8 @@
     }
 
     if (action === 'stop-active') {
-      if (N && state.settings.noiseAutoStop && N.getState().playing) {
-        N.stop();
-      }
-      var res = S.stopSession(Date.now());
-      ui.lastActiveSig = getActiveSignature(S.load().activeSession);
-      if (res.entry && res.entry.type === 'nap') {
-        var dur = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
-        ui.recentNapFeedback = { entryId: res.entry.id, durMin: dur };
-        showToast('Siesta guardada (' + E.formatDuration(dur) + ')', false);
-        if (Y) {
-          var bNameStopNap = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
-          Y.notifyPartnerPush('☀️ ' + bNameStopNap + ' despertó', 'Siesta de ' + E.formatDuration(dur));
-        }
-      } else {
-        showToast('Buenos días ☀️ Sueño nocturno guardado', false);
-        if (Y && res.entry) {
-          var durNight = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
-          var bNameStopNight = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
-          Y.notifyPartnerPush('☀️ ' + bNameStopNight + ' despertó', 'Noche de ' + E.formatDuration(durNight));
-        }
-      }
-      render();
+      ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+      stopActiveFromNative(Date.now());
       return;
     }
 
@@ -1607,7 +1848,9 @@
         endMs: found.endMs || found.startMs,
         place: found.place,
         quality: found.quality,
-        note: found.note
+        note: found.note,
+        awakeMinutes: found.awakeMinutes || 0,
+        nightWakes: found.nightWakes || 0
       });
       return;
     }
@@ -1669,7 +1912,7 @@
 
       if (m.mode === 'edit-active') {
         S.adjustActiveStart(sMs2);
-        S.updateActiveMeta({ place: m.place, quality: m.quality, note: m.note });
+        S.updateActiveMeta({ place: m.place, quality: m.quality, note: m.note, awakeMinutes: m.awakeMinutes || 0 });
         ui.lastActiveSig = getActiveSignature(S.load().activeSession);
         showToast('Sesión en curso actualizada', false);
       } else if (m.mode === 'edit' && m.entryId) {
@@ -1678,7 +1921,8 @@
           endMs: eMs2,
           place: m.place,
           quality: m.quality,
-          note: m.note
+          note: m.note,
+          awakeMinutes: m.awakeMinutes || 0
         });
         showToast('Registro actualizado', false);
       } else {
@@ -1688,7 +1932,8 @@
           endMs: eMs2,
           place: m.place,
           quality: m.quality,
-          note: m.note
+          note: m.note,
+          awakeMinutes: m.awakeMinutes || 0
         });
         showToast('Registro guardado', false);
       }
@@ -1745,9 +1990,57 @@
       return;
     }
 
+    if (action === 'set-reminder-lead') {
+      var rLead = parseInt(target.getAttribute('data-min') || '15', 10) || 15;
+      S.updateSettings({ reminderLeadMin: rLead });
+      lastScheduledReminderKey = '';
+      showToast('Aviso programado ' + rLead + 'm antes del SweetSpot', false);
+      render();
+      return;
+    }
+
+    if (action === 'test-notification') {
+      var sendTest = function () {
+        fireLocalNotification('🔔 Prueba de Siesta', 'Las notificaciones y avisos están listos ✓', 'siesta-test').then(function (ok) {
+          showToast(ok ? 'Notificación de prueba enviada' : 'Activa primero el permiso de notificaciones', false);
+        });
+      };
+      if (global.SiestaNative && typeof global.SiestaNative.hasNotificationPermission === 'function') {
+        if (!global.SiestaNative.hasNotificationPermission() && typeof global.SiestaNative.requestNotificationPermission === 'function') {
+          try { global.SiestaNative.requestNotificationPermission(); } catch (e) {}
+          showToast('Acepta el permiso de notificaciones en Android', false);
+          return;
+        }
+        sendTest();
+      } else if (typeof global.Notification !== 'undefined') {
+        if (global.Notification.permission === 'granted') {
+          sendTest();
+        } else {
+          global.Notification.requestPermission().then(function (perm) {
+            if (perm === 'granted') sendTest();
+            else showToast('Permiso de notificaciones denegado', false);
+            render();
+          });
+        }
+      } else {
+        showToast('Notificaciones no soportadas aquí', false);
+      }
+      return;
+    }
+
     if (action === 'toggle-reminders') {
       if (state.settings.remindersEnabled) {
         S.updateSettings({ remindersEnabled: false });
+        lastScheduledReminderKey = '';
+        render();
+      } else if (global.SiestaNative) {
+        if (typeof global.SiestaNative.hasNotificationPermission === 'function' && !global.SiestaNative.hasNotificationPermission()) {
+          if (typeof global.SiestaNative.requestNotificationPermission === 'function') {
+            try { global.SiestaNative.requestNotificationPermission(); } catch (e) {}
+          }
+        }
+        S.updateSettings({ remindersEnabled: true });
+        showToast('Recordatorios SweetSpot activados (incluso con app cerrada)', false);
         render();
       } else if (typeof global.Notification !== 'undefined') {
         global.Notification.requestPermission().then(function (perm) {
@@ -1869,29 +2162,66 @@
 
   function checkReminders() {
     var state = S.load();
-    if (!state.settings.remindersEnabled || typeof global.Notification === 'undefined' || global.Notification.permission !== 'granted') return;
-    if (!state.profile.birthDate) return;
+    if (!state.settings.remindersEnabled || !state.profile.birthDate) return;
+    var hasNative = Boolean(global.SiestaNative && typeof global.SiestaNative.hasNotificationPermission === 'function' && global.SiestaNative.hasNotificationPermission());
+    var hasWebPerm = typeof global.Notification !== 'undefined' && global.Notification.permission === 'granted';
+    if (!hasNative && !hasWebPerm) return;
+
     var now = Date.now();
     var sched = E.predictDaySchedule(E.toLocalDateKey(now), state, now);
     if (sched.mode !== 'awake' || !sched.nextEvent) return;
+    var lead = Number(state.settings.reminderLeadMin) || 15;
     var minsLeft = (sched.nextEvent.idealMs - now) / E.MIN_MS;
-    if (minsLeft <= 15 && minsLeft >= -2) {
-      var dedupKey = sched.dayKey + '_' + sched.nextEvent.kind + '_' + Math.round(sched.nextEvent.idealMs / E.MIN_MS);
+    if (minsLeft <= lead && minsLeft > 1) {
+      var dedupKey = sched.dayKey + '_' + sched.nextEvent.kind + '_pre_' + Math.round(sched.nextEvent.idealMs / E.MIN_MS);
       if (!ui.notifiedKeys[dedupKey]) {
         ui.notifiedKeys[dedupKey] = true;
-        var remTitle = 'Siesta · ' + sched.nextEvent.label;
-        var remBody = 'SweetSpot en ~' + Math.max(0, Math.round(minsLeft)) + ' min (' + E.formatTime(sched.nextEvent.idealMs) + ')';
-        if (global.SiestaNative && typeof global.SiestaNative.notifyEvent === 'function') {
-          try { global.SiestaNative.notifyEvent(remTitle, remBody); } catch (e) {}
-        }
-        try {
-          new global.Notification(remTitle, {
-            body: remBody,
-            icon: 'icons/icon-192.png'
-          });
-        } catch (e) {}
+        fireLocalNotification(
+          'Siesta · ' + sched.nextEvent.label,
+          'SweetSpot en ~' + Math.max(1, Math.round(minsLeft)) + ' min (' + E.formatTime(sched.nextEvent.idealMs) + ')',
+          'siesta-sweetspot'
+        );
+      }
+    } else if (minsLeft <= 1 && minsLeft >= -3) {
+      var nowKey = sched.dayKey + '_' + sched.nextEvent.kind + '_now_' + Math.round(sched.nextEvent.idealMs / E.MIN_MS);
+      if (!ui.notifiedKeys[nowKey]) {
+        ui.notifiedKeys[nowKey] = true;
+        fireLocalNotification(
+          '✨ SweetSpot ahora · ' + sched.nextEvent.label,
+          'Momento óptimo para acostar (' + E.formatTime(sched.nextEvent.idealMs) + ')',
+          'siesta-sweetspot'
+        );
       }
     }
+  }
+
+  function stopActiveFromNative(stopMs) {
+    var state = S.load();
+    if (!state.activeSession) return false;
+    if (N && state.settings.noiseAutoStop && N.getState().playing) {
+      N.stop();
+    }
+    var res = S.stopSession(stopMs || Date.now());
+    ui.lastActiveSig = getActiveSignature(S.load().activeSession);
+    ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+    if (res.entry && res.entry.type === 'nap') {
+      var dur = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
+      ui.recentNapFeedback = { entryId: res.entry.id, durMin: dur };
+      showToast('Siesta guardada (' + E.formatDuration(dur) + ')', false);
+      if (Y) {
+        var bNameStopNap = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('☀️ ' + bNameStopNap + ' despertó', 'Siesta de ' + E.formatDuration(dur));
+      }
+    } else {
+      showToast('Buenos días ☀️ Sueño nocturno guardado', false);
+      if (Y && res.entry) {
+        var durNight = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
+        var bNameStopNight = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+        Y.notifyPartnerPush('☀️ ' + bNameStopNight + ' despertó', 'Noche de ' + E.formatDuration(durNight));
+      }
+    }
+    render();
+    return true;
   }
 
   function initEvents() {
@@ -2167,11 +2497,20 @@
     ui.lastActiveSig = getActiveSignature(S.load().activeSession);
     handleIncomingHash();
     initEvents();
+    if (global.SiestaNative && typeof global.SiestaNative.consumePendingStopMs === 'function') {
+      try {
+        var pendingStopMs = Number(global.SiestaNative.consumePendingStopMs());
+        if (pendingStopMs > 0 && S.load().activeSession) {
+          stopActiveFromNative(pendingStopMs);
+        }
+      } catch (e) {}
+    }
     render();
     registerSW();
     if (Y) {
       Y.getPushSubscription().then(function (sub) {
         ui.pushSubscribed = Boolean(sub);
+        if (ui.pushSubscribed) Y.refreshPushRegistration();
         if (ui.tab === 'ajustes') render();
       });
       Y.syncNow().then(function (merged) {
@@ -2192,7 +2531,8 @@
   }
 
   global.SiestaApp = {
-    render: render
+    render: render,
+    stopActiveFromNative: stopActiveFromNative
   };
 
   if (document.readyState === 'loading') {

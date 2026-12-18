@@ -27,6 +27,7 @@
       settings: {
         theme: 'auto',
         remindersEnabled: false,
+        reminderLeadMin: 15,
         timelineView: 'scale',
         noiseAutoStop: true,
         noiseType: 'pink',
@@ -65,6 +66,8 @@
       place: raw.place ? String(raw.place) : '',
       quality: raw.quality ? String(raw.quality) : '',
       note: raw.note ? String(raw.note) : '',
+      awakeMinutes: type === 'night' ? Math.max(0, Math.min(360, Math.round(Number(raw.awakeMinutes) || 0))) : 0,
+      nightWakes: type === 'night' ? Math.max(0, Math.min(20, Math.round(Number(raw.nightWakes) || 0))) : 0,
       updatedAt: isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : startMs
     };
   }
@@ -95,6 +98,10 @@
         base.settings.theme = raw.settings.theme;
       }
       base.settings.remindersEnabled = Boolean(raw.settings.remindersEnabled);
+      var rl = Number(raw.settings.reminderLeadMin);
+      if (rl === 5 || rl === 10 || rl === 15 || rl === 20) {
+        base.settings.reminderLeadMin = rl;
+      }
       if (raw.settings.timelineView === 'scale' || raw.settings.timelineView === 'list') {
         base.settings.timelineView = raw.settings.timelineView;
       }
@@ -138,7 +145,9 @@
           startMs: Number(act.startMs),
           place: act.place ? String(act.place) : '',
           quality: act.quality ? String(act.quality) : '',
-          note: act.note ? String(act.note) : ''
+          note: act.note ? String(act.note) : '',
+          awakeMinutes: act.type === 'night' ? Math.max(0, Math.min(360, Math.round(Number(act.awakeMinutes) || 0))) : 0,
+          nightWakes: act.type === 'night' ? Math.max(0, Math.min(20, Math.round(Number(act.nightWakes) || 0))) : 0
         };
       }
     }
@@ -229,7 +238,9 @@
       startMs: startMs || Date.now(),
       place: ex.place || '',
       quality: ex.quality || '',
-      note: ex.note || ''
+      note: ex.note || '',
+      awakeMinutes: type === 'night' ? Math.max(0, Math.min(360, Math.round(Number(ex.awakeMinutes) || 0))) : 0,
+      nightWakes: type === 'night' ? Math.max(0, Math.min(20, Math.round(Number(ex.nightWakes) || 0))) : 0
     };
     state.activeUpdatedAt = Date.now();
     return save(state);
@@ -247,6 +258,16 @@
     var state = load();
     if (!state.activeSession) return state;
     state.activeSession = Object.assign({}, state.activeSession, patch);
+    state.activeUpdatedAt = Date.now();
+    return save(state);
+  }
+
+  function logActiveNightWake(addedMin) {
+    var state = load();
+    if (!state.activeSession || state.activeSession.type !== 'night') return state;
+    var incMin = Math.max(5, Math.min(120, Math.round(Number(addedMin) || 15)));
+    state.activeSession.awakeMinutes = Math.min(360, (Number(state.activeSession.awakeMinutes) || 0) + incMin);
+    state.activeSession.nightWakes = Math.min(20, (Number(state.activeSession.nightWakes) || 0) + 1);
     state.activeUpdatedAt = Date.now();
     return save(state);
   }
@@ -269,6 +290,8 @@
       place: ex.place !== undefined ? ex.place : act.place,
       quality: ex.quality !== undefined ? ex.quality : act.quality,
       note: ex.note !== undefined ? ex.note : act.note,
+      awakeMinutes: ex.awakeMinutes !== undefined ? ex.awakeMinutes : (act.awakeMinutes || 0),
+      nightWakes: ex.nightWakes !== undefined ? ex.nightWakes : (act.nightWakes || 0),
       updatedAt: now
     });
     state.activeSession = null;
@@ -579,6 +602,7 @@
     startSession: startSession,
     adjustActiveStart: adjustActiveStart,
     updateActiveMeta: updateActiveMeta,
+    logActiveNightWake: logActiveNightWake,
     stopSession: stopSession,
     cancelActiveSession: cancelActiveSession,
     addEntry: addEntry,

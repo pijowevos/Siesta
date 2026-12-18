@@ -3,6 +3,7 @@ package app.siesta.tracker
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -126,6 +127,32 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun buildStopSleepPendingIntent(): PendingIntent {
+        val intent = Intent(this, SleepActionReceiver::class.java).apply {
+            action = SleepActionReceiver.ACTION_STOP_SLEEP
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            101,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildReminderPendingIntent(title: String, body: String): PendingIntent {
+        val intent = Intent(this, SleepActionReceiver::class.java).apply {
+            action = SleepActionReceiver.ACTION_SWEETSPOT_ALARM
+            putExtra(SleepActionReceiver.EXTRA_TITLE, title)
+            putExtra(SleepActionReceiver.EXTRA_BODY, body)
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            201,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     inner class SiestaBridge {
         @JavascriptInterface
         fun hasNotificationPermission(): Boolean {
@@ -162,6 +189,7 @@ class MainActivity : AppCompatActivity() {
                 .setSilent(true)
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setContentIntent(buildContentIntent())
+                .addAction(0, "☀️ Despertó", buildStopSleepPendingIntent())
 
             try {
                 nm.notify(NOTIF_LIVE_ID, builder.build())
@@ -190,6 +218,34 @@ class MainActivity : AppCompatActivity() {
                 nm.notify(NOTIF_EVENT_ID, builder.build())
             } catch (_: SecurityException) {
             }
+        }
+
+        @JavascriptInterface
+        fun scheduleReminder(triggerAtMs: Long, title: String, body: String) {
+            if (triggerAtMs <= System.currentTimeMillis() + 5000L) return
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = buildReminderPendingIntent(title, body)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
+        }
+
+        @JavascriptInterface
+        fun cancelReminder() {
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.cancel(buildReminderPendingIntent("", ""))
+        }
+
+        @JavascriptInterface
+        fun consumePendingStopMs(): Long {
+            val prefs = getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            val stopMs = prefs.getLong(SleepActionReceiver.KEY_PENDING_STOP_MS, 0L)
+            if (stopMs > 0L) {
+                prefs.edit().remove(SleepActionReceiver.KEY_PENDING_STOP_MS).apply()
+            }
+            return stopMs
         }
     }
 
@@ -298,6 +354,21 @@ class MainActivity : AppCompatActivity() {
             webView.restoreState(savedInstanceState)
         } else {
             webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val stopMs = intent.getLongExtra(SleepActionReceiver.EXTRA_STOP_SLEEP_MS, 0L)
+        if (stopMs > 0L && ::webView.isInitialized) {
+            getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(SleepActionReceiver.KEY_PENDING_STOP_MS)
+                .apply()
+            webView.post {
+                webView.evaluateJavascript("window.SiestaApp && window.SiestaApp.stopActiveFromNative($stopMs)", null)
+            }
         }
     }
 

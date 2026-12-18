@@ -723,6 +723,43 @@
       }, E.timeStringToMs(oliverDay, '19:30'));
       assert(circLate.nextEvent.wakeWindowMin < normWakeDay.learned.wakeWindows[2], 'Trusted targetBedtime pulls bedtime earlier even when >60m past target');
 
+      // 23. Breakdown, Fragmented Night ("Noche movida"), What-if Simulator & Insights
+      assert(Array.isArray(schedShort.nextEvent.breakdown) && schedShort.nextEvent.breakdown.some(function (b) { return b.label === 'Siesta corta' && b.min < 0; }), 'Breakdown lists base WW and active adjustment reasons');
+      assert(Array.isArray(highWakeDay.nextEvent.breakdown) && highWakeDay.nextEvent.breakdown.some(function (b) { return b.label === 'Vigilia acumulada hoy' && b.min < 0; }), 'Bedtime breakdown includes Vigilia acumulada hoy');
+
+      var smoothNightEntries = [
+        { id: 'sn_n', type: 'night', startMs: E.timeStringToMs(E.addDaysToKey(dayKey, -1), '20:30'), endMs: E.timeStringToMs(dayKey, '07:00'), awakeMinutes: 0, nightWakes: 0 }
+      ];
+      var roughNightEntries = [
+        { id: 'rn_n', type: 'night', startMs: E.timeStringToMs(E.addDaysToKey(dayKey, -1), '20:30'), endMs: E.timeStringToMs(dayKey, '07:00'), awakeMinutes: 50, nightWakes: 3 }
+      ];
+      var schedSmoothNight = E.predictDaySchedule(dayKey, { profile: baseState.profile, dayNapOverrides: {}, activeSession: null, entries: smoothNightEntries }, E.timeStringToMs(dayKey, '07:30'));
+      var schedRoughNight = E.predictDaySchedule(dayKey, { profile: baseState.profile, dayNapOverrides: {}, activeSession: null, entries: roughNightEntries }, E.timeStringToMs(dayKey, '07:30'));
+      assert((schedRoughNight.nextEvent.adjustmentReason || '').indexOf('Noche movida') !== -1 && schedRoughNight.nextEvent.wakeWindowMin < schedSmoothNight.nextEvent.wakeWindowMin, 'Fragmented night (50m awake / 3 wakes) triggers Noche movida and shortens WW1');
+
+      var simOrigState = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [{ id: 'sw_0', type: 'wake', startMs: wakeMs, endMs: null }]
+      };
+      var schedSimBase = E.predictDaySchedule(dayKey, simOrigState, wakeMs + 30 * E.MIN_MS);
+      var schedSimMod = E.predictDaySchedule(dayKey, simOrigState, wakeMs + 30 * E.MIN_MS, { startOffsetMin: 30, durOffsetMin: -25 });
+      var origBed = schedSimBase.timeline.filter(function (x) { return x.kind === 'bedtime'; })[0];
+      var modBed = schedSimMod.timeline.filter(function (x) { return x.kind === 'bedtime'; })[0];
+      assert(schedSimMod.nextEvent.idealMs === schedSimBase.nextEvent.idealMs + 30 * E.MIN_MS && origBed && modBed && modBed.startMs !== origBed.startMs, 'Simulator shifts first predicted nap and cascades to bedtime without mutating state');
+
+      var insightEntries = [
+        { id: 'iw0', type: 'wake', startMs: E.timeStringToMs(E.addDaysToKey(dayKey, -1), '07:30'), endMs: null },
+        { id: 'iw1', type: 'wake', startMs: E.timeStringToMs(dayKey, '07:30'), endMs: null },
+        { id: 'in1', type: 'nap', startMs: E.timeStringToMs(dayKey, '10:00'), endMs: E.timeStringToMs(dayKey, '11:25'), place: 'Cuna', quality: 'Tranquila' },
+        { id: 'in2', type: 'nap', startMs: E.timeStringToMs(dayKey, '14:15'), endMs: E.timeStringToMs(dayKey, '14:50'), place: 'Carrito', quality: 'Corta' },
+        { id: 'in3', type: 'nap', startMs: E.timeStringToMs(E.addDaysToKey(dayKey, -1), '10:15'), endMs: E.timeStringToMs(E.addDaysToKey(dayKey, -1), '11:30'), place: 'Cuna', quality: 'Tranquila' },
+        { id: 'inight', type: 'night', startMs: E.timeStringToMs(dayKey, '20:30'), endMs: E.timeStringToMs(E.addDaysToKey(dayKey, 1), '07:00'), awakeMinutes: 30, nightWakes: 2 }
+      ];
+      var ins = E.computeInsights(insightEntries, birth6m, 14, E.timeStringToMs(dayKey, '23:00'));
+      assert(ins.placeStats.length === 2 && ins.placeStats[0].place === 'Cuna' && ins.placeStats[0].avgDurMin > ins.placeStats[1].avgDurMin && ins.bestNapWWMin > 0 && ins.avgTotal24hMin > 0 && ins.roughNightsCount === 1, 'computeInsights summarizes places, best calm-nap WW, 24h net total, and rough nights');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

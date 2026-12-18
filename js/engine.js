@@ -312,6 +312,38 @@
     return list.length > 0 ? list[0] : null;
   }
 
+  function findPreviousNightEntry(dayKey, entries) {
+    var prevDayKey = addDaysToKey(dayKey, -1);
+    var list = [];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (e.type !== 'night') continue;
+      var dkEnd = e.endMs ? toLocalDateKey(e.endMs) : '';
+      var hEnd = e.endMs ? new Date(e.endMs).getHours() : -1;
+      var dkStart = toLocalDateKey(e.startMs);
+      var hStart = new Date(e.startMs).getHours();
+      if ((dkEnd === dayKey && hEnd >= 4 && hEnd <= 12) ||
+          (dkStart === prevDayKey && hStart >= 16) ||
+          (dkStart === dayKey && hStart < 4)) {
+        list.push(e);
+      }
+    }
+    list.sort(function (a, b) { return (b.endMs || b.startMs) - (a.endMs || a.startMs); });
+    return list.length > 0 ? list[0] : null;
+  }
+
+  function buildWWBreakdown(ageBaseWW, learnedDelta, offsetMin, extras) {
+    var rows = [{ label: 'Referencia por edad', min: ageBaseWW, isBase: true }];
+    if (learnedDelta) rows.push({ label: 'Aprendido de su historial', min: learnedDelta });
+    if (offsetMin) rows.push({ label: 'Calibración manual', min: offsetMin });
+    for (var i = 0; i < extras.length; i++) {
+      if (extras[i] && extras[i].min) {
+        rows.push({ label: extras[i].label, min: extras[i].min });
+      }
+    }
+    return rows;
+  }
+
   function weightedMean(samples) {
     var sumW = 0;
     var sumV = 0;
@@ -532,15 +564,18 @@
   }
 
   /**
-   * Predicts the full schedule for `dayKey` given state and current timestamp `nowMs`.
+   * Predicts the full schedule for `dayKey` given state, current timestamp `nowMs`, and optional `simOpts`.
    */
-  function predictDaySchedule(dayKey, state, nowMs) {
+  function predictDaySchedule(dayKey, state, nowMs, simOpts) {
     var now = nowMs || Date.now();
     var todayKey = toLocalDateKey(now);
     var isToday = dayKey === todayKey;
     var profile = state.profile || {};
     var entries = state.entries || [];
     var active = state.activeSession || null;
+    var offsetMin = Number(profile.sleepNeedOffsetMin) || 0;
+    var simStartOff = (isToday && simOpts) ? clamp(Math.round(Number(simOpts.startOffsetMin) || 0), -60, 60) : 0;
+    var simDurOff = (isToday && simOpts) ? clamp(Math.round(Number(simOpts.durOffsetMin) || 0), -45, 60) : 0;
 
     var overrideNaps = state.dayNapOverrides && state.dayNapOverrides[dayKey];
     var profileTargetNaps = typeof profile.targetNaps === 'number' ? profile.targetNaps : null;
@@ -559,6 +594,7 @@
     var anchor = findDayWakeAnchor(dayKey, entries, defaultWakeUsed);
     var completedNaps = getDayCompletedNaps(dayKey, entries);
     var nightBedEntry = getDayNightBedtime(dayKey, entries);
+    var prevNight = findPreviousNightEntry(dayKey, entries);
 
     // Early morning wake protection ("Protección madrugón")
     var habitualWakeMs = timeStringToMs(dayKey, defaultWakeUsed);
@@ -567,6 +603,13 @@
     if (!anchor.wakeIsEstimated && anchor.wakeMs < earlyWakeCutoffMs && (habitualWakeMs - anchor.wakeMs) >= 35 * MIN_MS) {
       var earlyByMin = (habitualWakeMs - anchor.wakeMs) / MIN_MS;
       madrugonStretch = Math.min(25, Math.round(earlyByMin * 0.35));
+    }
+
+    // Fragmented previous night adjustment ("Noche movida")
+    var roughNightAdj = 0;
+    if (prevNight && ((prevNight.awakeMinutes || 0) >= 25 || (prevNight.nightWakes || 0) >= 3)) {
+      var awakeBasis = (prevNight.awakeMinutes || 0) || (prevNight.nightWakes || 0) * 12;
+      roughNightAdj = -clamp(Math.round(awakeBasis * 0.25), 8, 22);
     }
 
     var nextDayKey = addDaysToKey(dayKey, 1);
@@ -617,9 +660,23 @@
     for (var i = 0; i < totalSlots; i++) {
       var wwIdx = Math.min(i, learned.wakeWindows.length - 2);
       var baseWW = learned.wakeWindows[wwIdx];
+      var ageBaseWW = learned.baseline.wakeWindows[Math.min(wwIdx, learned.baseline.wakeWindows.length - 1)];
+      var learnedDelta = baseWW - ageBaseWW - offsetMin;
+      var napExtras = [];
       var adjInfo = computeNapPressureAdjustment(prevNapDurMin, baseWW);
+      if (adjInfo.adjMin) {
+        napExtras.push({ label: adjInfo.reason, min: adjInfo.adjMin });
+      }
       if (i === 0 && madrugonStretch > 0) {
-        adjInfo = { adjMin: madrugonStretch, reason: 'Protección madrugón' };
+        adjInfo = { adjMin: adjInfo.adjMin + madrugonStretch, reason: 'Protección madrugón' };
+        napExtras.push({ label: 'Protección madrugón', min: madrugonStretch });
+      }
+      if (i === 0 && roughNightAdj < 0) {
+        adjInfo = {
+          adjMin: adjInfo.adjMin + roughNightAdj,
+          reason: adjInfo.reason ? (adjInfo.reason + ' · Noche movida') : 'Noche movida'
+        };
+        napExtras.push({ label: 'Noche movida', min: roughNightAdj });
       }
 
       var deficitSoFar = completedNaps.length >= 2 ? (expectedCompletedNapMin - completedNapTotalMin) : 0;
@@ -630,6 +687,7 @@
             adjMin: adjInfo.adjMin + debtAdj,
             reason: adjInfo.reason ? (adjInfo.reason + ' · Deuda de sueño hoy') : 'Deuda de sueño hoy'
           };
+          napExtras.push({ label: 'Deuda de sueño hoy', min: debtAdj });
         }
       }
 
@@ -704,10 +762,20 @@
           }
         }
 
+        var isSimTarget = !nextPredictedNap && (simStartOff !== 0 || simDurOff !== 0);
+        if (isSimTarget) {
+          idealStartMs += simStartOff * MIN_MS;
+          usedDur = clamp(usedDur + simDurOff, 15, 160);
+          if (simStartOff !== 0) {
+            napExtras.push({ label: 'Simulación inicio', min: simStartOff });
+          }
+        }
+
         var wStartMs = idealStartMs - spreadMin * MIN_MS;
         var wEndMs = idealStartMs + spreadMin * MIN_MS;
         predictedNapTotalMin += usedDur;
 
+        var actualWW = Math.round((idealStartMs - prevWakeMs) / MIN_MS);
         var predItem = {
           kind: 'nap',
           status: 'predicted',
@@ -717,10 +785,11 @@
           windowStartMs: wStartMs,
           windowEndMs: wEndMs,
           expectedDurMin: usedDur,
-          wakeWindowMin: effectiveWW,
+          wakeWindowMin: actualWW,
           baseWakeWindowMin: baseWW,
-          adjustmentMin: adjInfo.adjMin,
+          adjustmentMin: actualWW - baseWW,
           adjustmentReason: adjInfo.reason,
+          breakdown: buildWWBreakdown(ageBaseWW, learnedDelta, offsetMin, napExtras),
           isBridgeNap: isBridgeNap
         };
         timeline.push(predItem);
@@ -765,9 +834,15 @@
 
     // Bedtime prediction or logged night sleep
     var baseBedWW = learned.wakeWindows[learned.wakeWindows.length - 1];
+    var ageBaseBedWW = learned.baseline.wakeWindows[learned.baseline.wakeWindows.length - 1];
+    var learnedBedDelta = baseBedWW - ageBaseBedWW - offsetMin;
+    var bedExtras = [];
     var bedAdj = computeNapPressureAdjustment(prevNapDurMin, baseBedWW);
     if (bedAdj.adjMin > 10) {
       bedAdj = { adjMin: 10, reason: bedAdj.reason };
+    }
+    if (bedAdj.adjMin) {
+      bedExtras.push({ label: bedAdj.reason, min: bedAdj.adjMin });
     }
     if (sleepDeficitMin >= 35) {
       var bedDebtAdj = -Math.round(Math.min(20, (sleepDeficitMin - 25) * 0.35));
@@ -776,6 +851,7 @@
           adjMin: bedAdj.adjMin + bedDebtAdj,
           reason: bedAdj.reason ? (bedAdj.reason + ' · Deuda de sueño hoy') : 'Deuda de sueño hoy'
         };
+        bedExtras.push({ label: 'Deuda de sueño hoy', min: bedDebtAdj });
       }
     }
     var wakeExcessMin = completedNaps.length >= 1 ? (completedWakeMin - expectedPriorWakeMin) : 0;
@@ -786,6 +862,7 @@
           adjMin: bedAdj.adjMin + wakePressureAdj,
           reason: bedAdj.reason ? (bedAdj.reason + ' · Vigilia acumulada hoy') : 'Vigilia acumulada hoy'
         };
+        bedExtras.push({ label: 'Vigilia acumulada hoy', min: wakePressureAdj });
       }
     }
     var minSafeBedWW = Math.max(45, Math.round(baseBedWW * 0.72));
@@ -800,6 +877,10 @@
     }
     var minBedMs = prevWakeMs + minSafeBedWW * MIN_MS;
     var predictedBedMs = Math.max(minBedMs, rawBedMs + circadianNudgeMin * MIN_MS);
+    var actualBedNudge = Math.round((predictedBedMs - rawBedMs) / MIN_MS);
+    if (actualBedNudge) {
+      bedExtras.push({ label: 'Ajuste circadiano', min: actualBedNudge });
+    }
 
     var bedItem;
     if (nightBedEntry) {
@@ -827,8 +908,9 @@
         windowStartMs: predictedBedMs - spreadMin * MIN_MS,
         windowEndMs: predictedBedMs + spreadMin * MIN_MS,
         wakeWindowMin: Math.round((predictedBedMs - prevWakeMs) / MIN_MS),
-        adjustmentMin: bedAdj.adjMin,
-        adjustmentReason: bedAdj.reason
+        adjustmentMin: bedAdj.adjMin + actualBedNudge,
+        adjustmentReason: bedAdj.reason,
+        breakdown: buildWWBreakdown(ageBaseBedWW, learnedBedDelta, offsetMin, bedExtras)
       };
     }
     timeline.push(bedItem);
@@ -899,6 +981,7 @@
         wakeWindowMin: nextPredictedNap.wakeWindowMin,
         adjustmentMin: nextPredictedNap.adjustmentMin,
         adjustmentReason: nextPredictedNap.adjustmentReason,
+        breakdown: nextPredictedNap.breakdown || [],
         isBridgeNap: nextPredictedNap.isBridgeNap
       };
     } else {
@@ -923,7 +1006,8 @@
         countdownMin: (bedItem.startMs - now) / MIN_MS,
         wakeWindowMin: currentWakeWindowMin,
         adjustmentMin: bedItem.adjustmentMin,
-        adjustmentReason: bedItem.adjustmentReason
+        adjustmentReason: bedItem.adjustmentReason,
+        breakdown: bedItem.breakdown || []
       };
     }
 
@@ -1150,6 +1234,97 @@
     };
   }
 
+  /**
+   * Actionable sleep insights over the last `daysCount` days (places, optimal calm-nap WW, 24h totals, fragmented nights).
+   */
+  function computeInsights(entries, birthDateStr, daysCount, nowMs) {
+    var count = daysCount || 14;
+    var now = nowMs || Date.now();
+    var todayKey = toLocalDateKey(now);
+    var baseline = getAgeBaseline(getAgeInDays(birthDateStr, now));
+    var expected24h = baseline.totalDaySleepMin + baseline.nightSleepMin;
+
+    var placeMap = {};
+    var bestNapWWs = [];
+    var total24hList = [];
+    var roughNightsCount = 0;
+    var roughAwakeSum = 0;
+
+    for (var offset = count - 1; offset >= 0; offset--) {
+      var dk = addDaysToKey(todayKey, -offset);
+      var anchor = findDayWakeAnchor(dk, entries, null);
+      var naps = getDayCompletedNaps(dk, entries);
+      var night = getDayNightBedtime(dk, entries);
+
+      var dayNapSum = 0;
+      for (var i = 0; i < naps.length; i++) {
+        var n = naps[i];
+        var dur = (n.endMs - n.startMs) / MIN_MS;
+        if (dur < 10 || dur > 240) continue;
+        dayNapSum += dur;
+
+        if (n.place) {
+          if (!placeMap[n.place]) placeMap[n.place] = { sum: 0, count: 0 };
+          placeMap[n.place].sum += dur;
+          placeMap[n.place].count++;
+        }
+
+        if (n.quality === 'Tranquila' || (dur >= 55 && n.quality !== 'Inquieta')) {
+          var prevEnd = i === 0 ? (!anchor.wakeIsEstimated ? anchor.wakeMs : null) : naps[i - 1].endMs;
+          if (prevEnd) {
+            var priorWW = (n.startMs - prevEnd) / MIN_MS;
+            if (priorWW >= 25 && priorWW <= 480) bestNapWWs.push(priorWW);
+          }
+        }
+      }
+
+      if (night && night.endMs) {
+        var nightDur = (night.endMs - night.startMs) / MIN_MS;
+        var netNight = Math.max(0, nightDur - (night.awakeMinutes || 0));
+        if (nightDur >= 240 && nightDur <= 900 && naps.length > 0) {
+          total24hList.push(dayNapSum + netNight);
+        }
+        if ((night.awakeMinutes || 0) >= 20 || (night.nightWakes || 0) >= 2) {
+          roughNightsCount++;
+          roughAwakeSum += (night.awakeMinutes || 0);
+        }
+      }
+    }
+
+    var placeStats = Object.keys(placeMap).map(function (pl) {
+      return {
+        place: pl,
+        count: placeMap[pl].count,
+        avgDurMin: Math.round(placeMap[pl].sum / placeMap[pl].count)
+      };
+    });
+    placeStats.sort(function (a, b) { return b.avgDurMin - a.avgDurMin; });
+
+    var bestNapWWMin = null;
+    if (bestNapWWs.length >= 2) {
+      var bSum = 0;
+      for (var bi = 0; bi < bestNapWWs.length; bi++) bSum += bestNapWWs[bi];
+      bestNapWWMin = Math.round(bSum / bestNapWWs.length);
+    }
+
+    var avgTotal24hMin = null;
+    if (total24hList.length >= 1) {
+      var tSum = 0;
+      for (var ti = 0; ti < total24hList.length; ti++) tSum += total24hList[ti];
+      avgTotal24hMin = Math.round(tSum / total24hList.length);
+    }
+
+    return {
+      placeStats: placeStats,
+      bestNapWWMin: bestNapWWMin,
+      avgTotal24hMin: avgTotal24hMin,
+      recommended24hMin: expected24h - 60,
+      recommended24hMax: expected24h + 60,
+      roughNightsCount: roughNightsCount,
+      avgNightAwakeMin: roughNightsCount > 0 ? Math.round(roughAwakeSum / roughNightsCount) : 0
+    };
+  }
+
   global.SiestaEngine = {
     MIN_MS: MIN_MS,
     DAY_MS: DAY_MS,
@@ -1169,6 +1344,7 @@
     learnFromHistory: learnFromHistory,
     predictDaySchedule: predictDaySchedule,
     computeStats: computeStats,
+    computeInsights: computeInsights,
     detectNapTransition: detectNapTransition
   };
 })(window);

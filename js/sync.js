@@ -524,6 +524,34 @@
     });
   }
 
+  function refreshPushRegistration() {
+    var S = global.SiestaStore;
+    if (!S || !isPushSupported()) return Promise.resolve(false);
+    var syncCfg = S.load().sync;
+    if (!isConfigured(syncCfg)) return Promise.resolve(false);
+    return getPushSubscription().then(function (sub) {
+      if (!sub) return false;
+      var subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+      var headers = buildHeaders(syncCfg);
+      headers['Prefer'] = 'resolution=merge-duplicates,return=minimal';
+      return fetch(syncCfg.supabaseUrl + '/rest/v1/' + PUSH_TABLE_NAME + '?on_conflict=family_code,endpoint', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({
+          family_code: syncCfg.familyCode,
+          device_id: getDeviceId(),
+          endpoint: sub.endpoint,
+          subscription: subJson,
+          updated_at: new Date().toISOString()
+        })
+      }).then(function (res) {
+        return res.ok;
+      }).catch(function () {
+        return false;
+      });
+    });
+  }
+
   global.SiestaSync = {
     TABLE_NAME: TABLE_NAME,
     DEFAULT_CONFIG: DEFAULT_CONFIG,
@@ -547,6 +575,7 @@
     subscribePush: subscribePush,
     unsubscribePush: unsubscribePush,
     notifyPartnerPush: notifyPartnerPush,
+    refreshPushRegistration: refreshPushRegistration,
     deleteCloudData: deleteCloudData
   };
 })(window);

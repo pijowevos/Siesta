@@ -1,4 +1,4 @@
-const CACHE_NAME = 'siesta-v12';
+const CACHE_NAME = 'siesta-v13';
 const APP_SHELL = [
   './',
   './index.html',
@@ -76,6 +76,7 @@ self.addEventListener('push', (event) => {
       badge: './icons/icon-192.png',
       tag: 'siesta-partner-event',
       renotify: true,
+      vibrate: [150, 80, 150],
       data: { url: targetUrl }
     })
   );
