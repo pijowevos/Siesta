@@ -29,6 +29,29 @@
         <receiver
             android:name=".SleepActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".SiestaWidgetProvider"
+            android:exported="true"
+            android:label="Siesta · Contador rápido">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/siesta_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".SiestaTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_siesta"
+            android:label="Siesta"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

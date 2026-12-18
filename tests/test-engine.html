@@ -760,6 +760,28 @@
       var ins = E.computeInsights(insightEntries, birth6m, 14, E.timeStringToMs(dayKey, '23:00'));
       assert(ins.placeStats.length === 2 && ins.placeStats[0].place === 'Cuna' && ins.placeStats[0].avgDurMin > ins.placeStats[1].avgDurMin && ins.bestNapWWMin > 0 && ins.avgTotal24hMin > 0 && ins.roughNightsCount === 1, 'computeInsights summarizes places, best calm-nap WW, 24h net total, and rough nights');
 
+      // 24. Atypical Day Exclusion, dayTags sync merge & White Noise timer
+      var sickDays = {};
+      var sickEntries = [];
+      for (var sd = 4; sd >= 1; sd--) {
+        var sdk = E.addDaysToKey(oliverDay, -sd);
+        var sw = E.timeStringToMs(sdk, '08:00');
+        sickDays[sdk] = 'sick';
+        sickEntries.push({ id: 'skw_' + sd, type: 'wake', startMs: sw, endMs: null });
+        sickEntries.push({ id: 'skn_' + sd, type: 'nap', startMs: sw + 300 * E.MIN_MS, endMs: sw + 340 * E.MIN_MS });
+      }
+      var learnedWithoutTags = E.learnFromHistory(sickEntries, oliverBirth, oliverNow, null, 0);
+      var learnedWithTags = E.learnFromHistory(sickEntries, oliverBirth, oliverNow, null, 0, sickDays);
+      assert(learnedWithTags.observedStats.excludedDaysCount === 4 && learnedWithTags.sampleCount === 0 && learnedWithTags.wakeWindows[0] < learnedWithoutTags.wakeWindows[0], 'Atypical days tagged as sick are excluded from adaptive learning');
+
+      var mergedTagState = SY.mergeStates({ dayTags: { '2026-12-10': 'travel' }, entries: [] }, { dayTags: { '2026-12-11': 'sick' }, entries: [] });
+      assert(mergedTagState.dayTags['2026-12-10'] === 'travel' && mergedTagState.dayTags['2026-12-11'] === 'sick', 'SiestaSync.mergeStates preserves dayTags across devices');
+
+      var SN = window.SiestaNoise;
+      SN.setTimer(30);
+      assert(SN.getState().timerMinutes === 30, 'SiestaNoise.setTimer sets sleep timer minutes cleanly');
+      SN.setTimer(0);
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

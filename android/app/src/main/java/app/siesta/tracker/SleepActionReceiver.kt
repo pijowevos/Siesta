@@ -17,9 +17,12 @@ class SleepActionReceiver : BroadcastReceiver() {
     companion object {
         const val PREFS_NAME = "siesta_native_prefs"
         const val KEY_PENDING_STOP_MS = "pending_stop_ms"
+        const val KEY_PENDING_START_MS = "pending_start_ms"
         const val ACTION_STOP_SLEEP = "app.siesta.tracker.ACTION_STOP_SLEEP"
+        const val ACTION_START_NAP = "app.siesta.tracker.ACTION_START_NAP"
         const val ACTION_SWEETSPOT_ALARM = "app.siesta.tracker.ACTION_SWEETSPOT_ALARM"
         const val EXTRA_STOP_SLEEP_MS = "stop_sleep_ms"
+        const val EXTRA_START_NAP_MS = "start_nap_ms"
         const val EXTRA_TITLE = "title"
         const val EXTRA_BODY = "body"
         private const val CHANNEL_EVENTS = "siesta_events"
@@ -30,6 +33,7 @@ class SleepActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             ACTION_STOP_SLEEP -> handleStopSleep(context)
+            ACTION_START_NAP -> handleStartNap(context)
             ACTION_SWEETSPOT_ALARM -> handleSweetSpotAlarm(context, intent)
         }
     }
@@ -42,11 +46,33 @@ class SleepActionReceiver : BroadcastReceiver() {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putLong(KEY_PENDING_STOP_MS, stopMs)
+            .putBoolean(SiestaWidgetProvider.KEY_IS_SLEEPING, false)
             .apply()
+
+        SiestaWidgetProvider.refreshAll(context)
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_STOP_SLEEP_MS, stopMs)
+        }
+        context.startActivity(launchIntent)
+    }
+
+    private fun handleStartNap(context: Context) {
+        val startMs = System.currentTimeMillis()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_PENDING_START_MS, startMs)
+            .putBoolean(SiestaWidgetProvider.KEY_IS_SLEEPING, true)
+            .putString(SiestaWidgetProvider.KEY_SLEEP_TYPE, "nap")
+            .putLong(SiestaWidgetProvider.KEY_START_MS, startMs)
+            .apply()
+
+        SiestaWidgetProvider.refreshAll(context)
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_START_NAP_MS, startMs)
         }
         context.startActivity(launchIntent)
     }

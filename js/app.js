@@ -58,6 +58,25 @@
     } catch (e) {}
   }
 
+  function syncNativeWidget(state, schedule) {
+    var nativeBridge = global.SiestaNative;
+    if (!nativeBridge || typeof nativeBridge.updateWidgetState !== 'function') return;
+    try {
+      var active = state && state.activeSession;
+      var babyName = (state && state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+      var nextLabel = (schedule && schedule.nextEvent && schedule.nextEvent.label) ? schedule.nextEvent.label : '';
+      var nextTime = (schedule && schedule.nextEvent && schedule.nextEvent.idealMs) ? E.formatTime(schedule.nextEvent.idealMs) : '';
+      nativeBridge.updateWidgetState(
+        Boolean(active),
+        active ? String(active.type || 'nap') : '',
+        active ? Number(active.startMs) : 0,
+        String(babyName),
+        String(nextLabel),
+        String(nextTime)
+      );
+    } catch (e) {}
+  }
+
   function syncScheduledReminder(state, schedule) {
     var nativeBridge = global.SiestaNative;
     if (!nativeBridge || typeof nativeBridge.scheduleReminder !== 'function') return;
@@ -304,11 +323,21 @@
 
     var curType = nState.playing ? nState.type : (state.settings.noiseType || 'pink');
     var curVol = Math.round((nState.playing ? nState.volume : (state.settings.noiseVolume || 0.45)) * 100);
+    var curTimer = nState.playing ? (Number(nState.timerMinutes) || 0) : (Number(state.settings.noiseTimerMin) || 0);
+    var remLabel = (nState.playing && nState.remainingMin !== null) ? (' · ⏱ ' + nState.remainingMin + 'm') : '';
+
+    var timerPills = [
+      { m: 0, l: 'Continuo' },
+      { m: 30, l: '30m' },
+      { m: 60, l: '60m' }
+    ].map(function (t) {
+      return '<button type="button" class="nap-pill ' + (curTimer === t.m ? 'is-active' : '') + '" data-action="noise-timer" data-min="' + t.m + '">' + t.l + '</button>';
+    }).join('');
 
     return (
       '<div class="noise-bar">' +
         '<div class="noise-row">' +
-          '<span class="noise-title">' + (nState.playing ? '🔊 Sonido activo' : '🔈 Ruido blanco') + '</span>' +
+          '<span class="noise-title">' + (nState.playing ? ('🔊 Sonido activo' + remLabel) : '🔈 Ruido blanco') + '</span>' +
           '<button type="button" class="mini-btn ' + (nState.playing ? 'primary' : '') + '" data-action="noise-toggle">' +
             (nState.playing ? '⏹ Pausar' : '▶ Reproducir') +
           '</button>' +
@@ -320,6 +349,10 @@
             '<button type="button" class="nap-pill ' + (curType === 'shush' ? 'is-active' : '') + '" data-action="noise-type" data-noise="shush">Shhh</button>' +
           '</div>' +
           '<input type="range" class="noise-slider" id="noise-vol" min="10" max="100" value="' + curVol + '" aria-label="Volumen ruido blanco">' +
+        '</div>' +
+        '<div class="noise-row">' +
+          '<span class="panel-sub">Apagado suave</span>' +
+          '<div class="nap-count-pills">' + timerPills + '</div>' +
         '</div>' +
       '</div>'
     );
@@ -721,6 +754,27 @@
     );
   }
 
+  function renderDayTagBar(schedule) {
+    var tag = schedule.dayTag || '';
+    var tagOpts = [
+      { id: 'sick', l: '🤒 Malito' },
+      { id: 'teething', l: '🦷 Dientes' },
+      { id: 'travel', l: '✈️ Viaje' },
+      { id: 'daycare', l: '🏫 Guardería' }
+    ];
+    var pills = tagOpts.map(function (t) {
+      return '<button type="button" class="chip-btn ' + (tag === t.id ? 'is-active' : '') + '" data-action="toggle-day-tag" data-tag="' + t.id + '">' + t.l + '</button>';
+    }).join('');
+    return (
+      '<section class="day-tag-bar ' + (tag ? 'is-atypical' : '') + '">' +
+        '<div class="panel-head">' +
+          '<span class="panel-sub">' + (tag ? 'Día atípico · excluido del aprendizaje' : '¿Día atípico? (opcional)') + '</span>' +
+        '</div>' +
+        '<div class="wake-chips">' + pills + '</div>' +
+      '</section>'
+    );
+  }
+
   function renderHoyTab(state) {
     var simOpts = (ui.sim.open && (ui.sim.startOffsetMin || ui.sim.durOffsetMin))
       ? { startOffsetMin: ui.sim.startOffsetMin, durOffsetMin: ui.sim.durOffsetMin }
@@ -741,13 +795,14 @@
       debtHtml +
       renderNapCountSelector(state, currentSchedule) +
       renderSimBar(currentSchedule) +
+      renderDayTagBar(currentSchedule) +
       bodyTimeline
     );
   }
 
   function renderResumenTab(state) {
     var stats = E.computeStats(state.entries, ui.statsDays, Date.now());
-    var learned = E.learnFromHistory(state.entries, state.profile.birthDate, Date.now(), state.profile.targetNaps, state.profile.sleepNeedOffsetMin);
+    var learned = E.learnFromHistory(state.entries, state.profile.birthDate, Date.now(), state.profile.targetNaps, state.profile.sleepNeedOffsetMin, state.dayTags);
     var transition = E.detectNapTransition(state.entries, state.profile.birthDate, Date.now(), state.profile.targetBedtime);
     var baseWW = learned.baseline.wakeWindows;
     var adWW = learned.wakeWindows;
@@ -858,9 +913,13 @@
           ((learned.observedStats.goodNapCount + learned.observedStats.roughNapCount > 0)
             ? (' (' + learned.observedStats.goodNapCount + ' buenas · ' + learned.observedStats.roughNapCount + ' cortas/inquietas)')
             : '') +
+          (learned.observedStats.excludedDaysCount > 0
+            ? (' · ' + learned.observedStats.excludedDaysCount + ' días atípicos excluidos')
+            : '') +
         '</div>' +
         '<div class="ww-compare-list">' + wwRowsHtml + '</div>' +
-      '</section>'
+      '</section>' +
+      '<button type="button" class="btn-block primary" data-action="open-pediatric-report">📄 Informe para pediatra (PDF / HTML)</button>'
     );
   }
 
@@ -1168,10 +1227,99 @@
     );
   }
 
+  function buildPediatricReportData(state, days) {
+    var now = Date.now();
+    var numDays = days === 30 ? 30 : 14;
+    var stats = E.computeStats(state.entries, numDays, now);
+    var insights = E.computeInsights(state.entries, state.profile.birthDate, numDays, now);
+    var learned = E.learnFromHistory(state.entries, state.profile.birthDate, now, state.profile.targetNaps, state.profile.sleepNeedOffsetMin, state.dayTags);
+    var babyName = (state.profile && state.profile.name) ? state.profile.name : 'Bebé';
+    var ageText = E.formatAgeEs(state.profile.birthDate, now) || '—';
+    var tags = state.dayTags || {};
+    var tagNames = { sick: 'Malito', teething: 'Dientes', travel: 'Viaje', daycare: 'Guardería' };
+
+    var tableRows = stats.dayRows.slice().reverse().map(function (r) {
+      var wakeStr = r.wakeMinOfDay !== null ? E.formatTime(E.parseLocalDateKey(r.dayKey).getTime() + r.wakeMinOfDay * E.MIN_MS) : '—';
+      var bedStr = r.bedtimeMinOfDay !== null
+        ? E.msToTimeString(E.parseLocalDateKey(r.dayKey).getTime() + r.bedtimeMinOfDay * E.MIN_MS)
+        : '—';
+      var dayDur = r.totalNapMin ? E.formatDuration(r.totalNapMin) : '—';
+      var noteTag = tags[r.dayKey] ? (tagNames[tags[r.dayKey]] || '') : '';
+      return (
+        '<tr>' +
+          '<td>' + esc(r.dayKey) + (noteTag ? (' (' + esc(noteTag) + ')') : '') + '</td>' +
+          '<td class="tabular">' + esc(wakeStr) + '</td>' +
+          '<td class="tabular">' + r.naps.length + ' (' + esc(dayDur) + ')</td>' +
+          '<td class="tabular">' + esc(bedStr) + '</td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    var wwSummary = learned.wakeWindows.map(function (w, idx) {
+      var l = idx === 0 ? '1ª' : (idx === learned.wakeWindows.length - 1 ? 'Noche' : String(idx + 1) + 'ª');
+      return l + ': ' + E.formatDuration(w);
+    }).join(' · ');
+
+    return {
+      babyName: babyName,
+      ageText: ageText,
+      numDays: numDays,
+      stats: stats,
+      insights: insights,
+      learned: learned,
+      wwSummary: wwSummary,
+      tableRows: tableRows
+    };
+  }
+
+  function renderPediatricReportModal(state) {
+    var m = ui.modal;
+    var r = buildPediatricReportData(state, m.days || 14);
+    var total24 = r.insights.avgTotal24hMin
+      ? (E.formatDuration(r.insights.avgTotal24hMin) + ' (ref. ' + E.formatDuration(r.insights.recommended24hMin) + '–' + E.formatDuration(r.insights.recommended24hMax) + ')')
+      : '—';
+
+    return (
+      '<div class="modal-backdrop" data-action="close-modal-backdrop">' +
+        '<div class="modal-sheet" id="pediatric-report-sheet" role="dialog" aria-modal="true" aria-label="Informe de sueño">' +
+          '<div class="sheet-handle report-no-print"></div>' +
+          '<div class="sheet-header">' +
+            '<h2 class="sheet-title">📄 Informe de sueño · ' + esc(r.babyName) + '</h2>' +
+            '<button type="button" class="icon-btn report-no-print" data-action="close-modal" aria-label="Cerrar">✕</button>' +
+          '</div>' +
+          '<div class="nap-count-pills report-no-print" style="align-self:flex-start">' +
+            '<button type="button" class="nap-pill ' + (r.numDays === 14 ? 'is-active' : '') + '" data-action="report-range" data-days="14">14 días</button>' +
+            '<button type="button" class="nap-pill ' + (r.numDays === 30 ? 'is-active' : '') + '" data-action="report-range" data-days="30">30 días</button>' +
+          '</div>' +
+          '<div class="bdb-summary-box">' +
+            '<div class="bdb-preview-row"><span>Edad</span><strong>' + esc(r.ageText) + '</strong></div>' +
+            '<div class="bdb-preview-row"><span>Periodo analizado</span><strong>Últimos ' + r.numDays + ' días</strong></div>' +
+            '<div class="bdb-preview-row"><span>Siestas / día</span><strong class="tabular">' + (r.stats.avgNapsPerDay || '—') + '</strong></div>' +
+            '<div class="bdb-preview-row"><span>Sueño diurno medio</span><strong class="tabular">' + (r.stats.avgTotalNapMin ? E.formatDuration(r.stats.avgTotalNapMin) : '—') + '</strong></div>' +
+            '<div class="bdb-preview-row"><span>Sueño total neto (24h)</span><strong class="tabular">' + esc(total24) + '</strong></div>' +
+            '<div class="bdb-preview-row"><span>Noches movidas</span><strong class="tabular">' + r.insights.roughNightsCount + (r.insights.avgNightAwakeMin ? (' (~' + r.insights.avgNightAwakeMin + 'm desvelo)') : '') + '</strong></div>' +
+            '<div class="bdb-preview-row"><span>Ventanas habituales</span><strong class="tabular">' + esc(r.wwSummary) + '</strong></div>' +
+          '</div>' +
+          '<div style="max-height:240px;overflow-y:auto">' +
+            '<table class="report-table">' +
+              '<thead><tr><th>Día</th><th>Despertar</th><th>Siestas</th><th>Noche</th></tr></thead>' +
+              '<tbody>' + r.tableRows + '</tbody>' +
+            '</table>' +
+          '</div>' +
+          '<div class="row-2 report-no-print">' +
+            '<button type="button" class="btn-block primary" data-action="print-report">🖨️ Imprimir / PDF</button>' +
+            '<button type="button" class="btn-block" data-action="download-report">⬇️ Descargar HTML</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function renderModal(state) {
     var m = ui.modal;
     if (!m) return '';
     if (m.mode === 'import-bdb') return renderBdbImportModal(state);
+    if (m.mode === 'pediatric-report') return renderPediatricReportModal(state);
     var isWake = m.type === 'wake';
     var isActiveEdit = m.mode === 'edit-active';
     var showEnd = !isWake && !isActiveEdit;
@@ -1306,6 +1454,7 @@
       ? currentSchedule
       : E.predictDaySchedule(E.toLocalDateKey(Date.now()), state, Date.now());
     syncScheduledReminder(state, schedForReminder);
+    syncNativeWidget(state, schedForReminder);
 
     root.innerHTML =
       '<main class="app-main">' +
@@ -1410,9 +1559,77 @@
 
     if (action === 'noise-toggle') {
       if (N) {
-        N.toggle(state.settings.noiseType || 'pink', state.settings.noiseVolume || 0.45);
+        N.toggle(state.settings.noiseType || 'pink', state.settings.noiseVolume || 0.45, Number(state.settings.noiseTimerMin) || 0, function () {
+          render();
+        });
         render();
       }
+      return;
+    }
+
+    if (action === 'noise-timer') {
+      var nMin = parseInt(target.getAttribute('data-min') || '0', 10) || 0;
+      S.updateSettings({ noiseTimerMin: nMin });
+      if (N) N.setTimer(nMin, function () { render(); });
+      showToast(nMin > 0 ? ('Apagado suave en ' + nMin + ' min') : 'Ruido blanco continuo', false);
+      render();
+      return;
+    }
+
+    if (action === 'toggle-day-tag') {
+      var tagId = target.getAttribute('data-tag') || '';
+      S.setDayTag(ui.selectedDayKey, tagId);
+      render();
+      return;
+    }
+
+    if (action === 'open-pediatric-report') {
+      ui.modal = { mode: 'pediatric-report', days: 14 };
+      render();
+      return;
+    }
+
+    if (action === 'report-range') {
+      if (!ui.modal || ui.modal.mode !== 'pediatric-report') return;
+      ui.modal.days = parseInt(target.getAttribute('data-days') || '14', 10) || 14;
+      render();
+      return;
+    }
+
+    if (action === 'print-report') {
+      if (typeof global.print === 'function') global.print();
+      return;
+    }
+
+    if (action === 'download-report') {
+      var repDays = (ui.modal && ui.modal.days) || 14;
+      var rep = buildPediatricReportData(state, repDays);
+      var total24Html = rep.insights.avgTotal24hMin
+        ? (E.formatDuration(rep.insights.avgTotal24hMin) + ' (ref. ' + E.formatDuration(rep.insights.recommended24hMin) + '–' + E.formatDuration(rep.insights.recommended24hMax) + ')')
+        : '—';
+      var docHtml =
+        '<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Informe de Sueño · ' + esc(rep.babyName) + '</title>' +
+        '<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#111827}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:14px;font-size:13px}th,td{border-bottom:1px solid #e5e7eb;padding:7px 6px;text-align:left}.box{background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin:12px 0;font-size:13px;line-height:1.6}</style></head><body>' +
+        '<h1>Informe de sueño · ' + esc(rep.babyName) + ' (' + esc(rep.ageText) + ')</h1>' +
+        '<div class="box">' +
+          '<strong>Periodo:</strong> Últimos ' + rep.numDays + ' días<br>' +
+          '<strong>Siestas / día:</strong> ' + (rep.stats.avgNapsPerDay || '—') + ' · <strong>Diurno medio:</strong> ' + (rep.stats.avgTotalNapMin ? E.formatDuration(rep.stats.avgTotalNapMin) : '—') + '<br>' +
+          '<strong>Sueño total neto (24h):</strong> ' + esc(total24Html) + '<br>' +
+          '<strong>Noches movidas:</strong> ' + rep.insights.roughNightsCount + (rep.insights.avgNightAwakeMin ? (' (~' + rep.insights.avgNightAwakeMin + 'm desvelo)') : '') + '<br>' +
+          '<strong>Ventanas habituales:</strong> ' + esc(rep.wwSummary) +
+        '</div>' +
+        '<table><thead><tr><th>Día</th><th>Despertar</th><th>Siestas</th><th>Noche</th></tr></thead><tbody>' + rep.tableRows + '</tbody></table>' +
+        '</body></html>';
+      var blobR = new Blob([docHtml], { type: 'text/html;charset=utf-8' });
+      var urlR = URL.createObjectURL(blobR);
+      var aR = document.createElement('a');
+      aR.href = urlR;
+      aR.download = 'siesta-informe-' + E.toLocalDateKey(Date.now()) + '.html';
+      document.body.appendChild(aR);
+      aR.click();
+      aR.remove();
+      URL.revokeObjectURL(urlR);
+      showToast('Informe descargado', false);
       return;
     }
 
@@ -2224,6 +2441,23 @@
     return true;
   }
 
+  function startNapFromNative(startMs) {
+    var state = S.load();
+    if (state.activeSession) return false;
+    var ts = startMs || Date.now();
+    ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+    S.startSession('nap', ts);
+    ui.lastActiveSig = getActiveSignature(S.load().activeSession);
+    if (Y) {
+      var bNameNap = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
+      Y.notifyPartnerPush('💤 ' + bNameNap + ' empezó siesta', 'Inicio a las ' + E.formatTime(ts));
+    }
+    ui.selectedDayKey = E.toLocalDateKey(ts);
+    showToast('Siesta iniciada', false);
+    render();
+    return true;
+  }
+
   function initEvents() {
     document.addEventListener('click', function (ev) {
       var backdrop = ev.target.closest('[data-action="close-modal-backdrop"]');
@@ -2497,6 +2731,14 @@
     ui.lastActiveSig = getActiveSignature(S.load().activeSession);
     handleIncomingHash();
     initEvents();
+    if (global.SiestaNative && typeof global.SiestaNative.consumePendingStartMs === 'function') {
+      try {
+        var pendingStartMs = Number(global.SiestaNative.consumePendingStartMs());
+        if (pendingStartMs > 0 && !S.load().activeSession) {
+          startNapFromNative(pendingStartMs);
+        }
+      } catch (e) {}
+    }
     if (global.SiestaNative && typeof global.SiestaNative.consumePendingStopMs === 'function') {
       try {
         var pendingStopMs = Number(global.SiestaNative.consumePendingStopMs());
@@ -2532,6 +2774,7 @@
 
   global.SiestaApp = {
     render: render,
+    startNapFromNative: startNapFromNative,
     stopActiveFromNative: stopActiveFromNative
   };
 

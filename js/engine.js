@@ -369,7 +369,7 @@
    * Bayesian-shrunk personal wake window & nap duration learning over last 14 days.
    * Weights wake windows by how well the resulting nap went (Tranquila / >=50m vs Corta / Inquieta).
    */
-  function learnFromHistory(entries, birthDateStr, nowMs, forcedNapCount, sleepNeedOffsetMin) {
+  function learnFromHistory(entries, birthDateStr, nowMs, forcedNapCount, sleepNeedOffsetMin, dayTags) {
     var refMs = nowMs || Date.now();
     var ageDays = getAgeInDays(birthDateStr, refMs);
     var baseline = getAgeBaseline(ageDays, forcedNapCount);
@@ -386,9 +386,14 @@
     var rawCount = 0;
     var goodNapCount = 0;
     var roughNapCount = 0;
+    var excludedDaysCount = 0;
 
     for (var d = 13; d >= 0; d--) {
       var dayKey = addDaysToKey(todayKey, -d);
+      if (dayTags && dayTags[dayKey]) {
+        excludedDaysCount++;
+        continue;
+      }
       var recencyWeight = d <= 2 ? 2.0 : 1.0;
       var anchor = findDayWakeAnchor(dayKey, entries, null);
       var naps = getDayCompletedNaps(dayKey, entries);
@@ -537,7 +542,8 @@
         typicalWakeMin: typicalWakeMin,
         typicalBedtimeMin: typicalBedtimeMin,
         goodNapCount: goodNapCount,
-        roughNapCount: roughNapCount
+        roughNapCount: roughNapCount,
+        excludedDaysCount: excludedDaysCount
       }
     };
   }
@@ -582,7 +588,7 @@
     var forcedNapCount = (typeof overrideNaps === 'number') ? overrideNaps : profileTargetNaps;
     var isAutoNapCount = forcedNapCount === null || forcedNapCount === undefined;
 
-    var learned = learnFromHistory(entries, profile.birthDate, now, forcedNapCount, profile.sleepNeedOffsetMin);
+    var learned = learnFromHistory(entries, profile.birthDate, now, forcedNapCount, profile.sleepNeedOffsetMin, state.dayTags);
     var targetNaps = learned.baseline.napCount;
     var spreadMin = learned.baseline.sweetSpotSpreadMin;
 
@@ -1014,6 +1020,7 @@
     return {
       dayKey: dayKey,
       isToday: isToday,
+      dayTag: (state.dayTags && state.dayTags[dayKey]) || '',
       mode: mode,
       elapsedMin: elapsedMin,
       lastWakeMs: completedNaps.length > 0 ? completedNaps[completedNaps.length - 1].endMs : anchor.wakeMs,

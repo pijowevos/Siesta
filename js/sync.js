@@ -110,6 +110,7 @@
       profile: state.profile,
       profileUpdatedAt: state.profileUpdatedAt || Date.now(),
       dayNapOverrides: state.dayNapOverrides || {},
+      dayTags: state.dayTags || {},
       activeSession: state.activeSession || null,
       activeUpdatedAt: state.activeUpdatedAt || 0,
       deletedIds: state.deletedIds || {},
@@ -177,6 +178,7 @@
     }
 
     var mergedOverrides = Object.assign({}, localState.dayNapOverrides || {}, remoteState.dayNapOverrides || {});
+    var mergedDayTags = Object.assign({}, localState.dayTags || {}, remoteState.dayTags || {});
 
     return {
       version: 2,
@@ -185,6 +187,7 @@
       settings: localState.settings,
       sync: localState.sync,
       dayNapOverrides: mergedOverrides,
+      dayTags: mergedDayTags,
       activeSession: mergedActive,
       activeUpdatedAt: mergedActiveTs,
       deletedIds: mergedDeleted,
@@ -214,6 +217,7 @@
       profile: state.profile,
       profileUpdatedAt: state.profileUpdatedAt || 0,
       dayNapOverrides: state.dayNapOverrides || {},
+      dayTags: state.dayTags || {},
       activeSession: state.activeSession || null,
       activeUpdatedAt: state.activeUpdatedAt || 0,
       deletedIds: state.deletedIds || {},

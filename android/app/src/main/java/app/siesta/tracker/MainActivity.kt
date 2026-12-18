@@ -7,12 +7,14 @@ import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.service.quicksettings.TileService
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -247,6 +249,47 @@ class MainActivity : AppCompatActivity() {
             }
             return stopMs
         }
+
+        @JavascriptInterface
+        fun consumePendingStartMs(): Long {
+            val prefs = getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            val startMs = prefs.getLong(SleepActionReceiver.KEY_PENDING_START_MS, 0L)
+            if (startMs > 0L) {
+                prefs.edit().remove(SleepActionReceiver.KEY_PENDING_START_MS).apply()
+            }
+            return startMs
+        }
+
+        @JavascriptInterface
+        fun updateWidgetState(
+            isSleeping: Boolean,
+            sleepType: String,
+            startMs: Long,
+            babyName: String,
+            nextLabel: String,
+            nextTime: String
+        ) {
+            getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(SiestaWidgetProvider.KEY_IS_SLEEPING, isSleeping)
+                .putString(SiestaWidgetProvider.KEY_SLEEP_TYPE, sleepType)
+                .putLong(SiestaWidgetProvider.KEY_START_MS, startMs)
+                .putString(SiestaWidgetProvider.KEY_BABY_NAME, babyName)
+                .putString(SiestaWidgetProvider.KEY_NEXT_LABEL, nextLabel)
+                .putString(SiestaWidgetProvider.KEY_NEXT_TIME, nextTime)
+                .apply()
+
+            SiestaWidgetProvider.refreshAll(this@MainActivity)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    TileService.requestListeningState(
+                        this@MainActivity,
+                        ComponentName(this@MainActivity, SiestaTileService::class.java)
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -368,6 +411,17 @@ class MainActivity : AppCompatActivity() {
                 .apply()
             webView.post {
                 webView.evaluateJavascript("window.SiestaApp && window.SiestaApp.stopActiveFromNative($stopMs)", null)
+            }
+            return
+        }
+        val startMs = intent.getLongExtra(SleepActionReceiver.EXTRA_START_NAP_MS, 0L)
+        if (startMs > 0L && ::webView.isInitialized) {
+            getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(SleepActionReceiver.KEY_PENDING_START_MS)
+                .apply()
+            webView.post {
+                webView.evaluateJavascript("window.SiestaApp && window.SiestaApp.startNapFromNative($startMs)", null)
             }
         }
     }

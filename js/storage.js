@@ -31,7 +31,8 @@
         timelineView: 'scale',
         noiseAutoStop: true,
         noiseType: 'pink',
-        noiseVolume: 0.45
+        noiseVolume: 0.45,
+        noiseTimerMin: 0
       },
       sync: {
         enabled: false,
@@ -41,6 +42,7 @@
         lastSyncMs: null
       },
       dayNapOverrides: {},
+      dayTags: {},
       activeSession: null,
       activeUpdatedAt: 0,
       deletedIds: {},
@@ -114,6 +116,10 @@
       if (typeof raw.settings.noiseVolume === 'number' && isFinite(raw.settings.noiseVolume)) {
         base.settings.noiseVolume = Math.max(0.05, Math.min(1, raw.settings.noiseVolume));
       }
+      var nt = Number(raw.settings.noiseTimerMin);
+      if (nt === 0 || nt === 30 || nt === 60) {
+        base.settings.noiseTimerMin = nt;
+      }
     }
 
     if (raw.sync && typeof raw.sync === 'object') {
@@ -132,6 +138,16 @@
         var val = raw.dayNapOverrides[keys[k]];
         if (typeof val === 'number' && val >= 1 && val <= 5) {
           base.dayNapOverrides[keys[k]] = Math.round(val);
+        }
+      }
+    }
+
+    if (raw.dayTags && typeof raw.dayTags === 'object') {
+      var tKeys = Object.keys(raw.dayTags);
+      for (var tk = 0; tk < tKeys.length; tk++) {
+        var tVal = raw.dayTags[tKeys[tk]];
+        if (tVal === 'sick' || tVal === 'teething' || tVal === 'travel' || tVal === 'daycare') {
+          base.dayTags[tKeys[tk]] = tVal;
         }
       }
     }
@@ -225,6 +241,17 @@
       delete state.dayNapOverrides[dayKey];
     } else {
       state.dayNapOverrides[dayKey] = Math.max(1, Math.min(5, Math.round(val)));
+    }
+    return save(state);
+  }
+
+  function setDayTag(dayKey, tag) {
+    var state = load();
+    if (!state.dayTags) state.dayTags = {};
+    if (!tag || state.dayTags[dayKey] === tag) {
+      delete state.dayTags[dayKey];
+    } else {
+      state.dayTags[dayKey] = tag;
     }
     return save(state);
   }
@@ -599,6 +626,7 @@
     updateSettings: updateSettings,
     updateSync: updateSync,
     setDayNapOverride: setDayNapOverride,
+    setDayTag: setDayTag,
     startSession: startSession,
     adjustActiveStart: adjustActiveStart,
     updateActiveMeta: updateActiveMeta,

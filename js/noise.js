@@ -8,11 +8,15 @@
   var lfoNode = null;
   var lfoGain = null;
   var stopTimeout = null;
+  var autoTimerId = null;
+  var onAutoStopCb = null;
 
   var state = {
     playing: false,
     type: 'pink', // 'pink' | 'brown' | 'shush'
-    volume: 0.45
+    volume: 0.45,
+    timerMinutes: 0,
+    timerEndMs: null
   };
 
   function getAudioCtxClass() {
@@ -137,40 +141,87 @@
     return true;
   }
 
-  function start(type, volume) {
+  function scheduleAutoTimer() {
+    if (autoTimerId) {
+      clearTimeout(autoTimerId);
+      autoTimerId = null;
+    }
+    if (!state.playing || !state.timerMinutes || state.timerMinutes <= 0) {
+      state.timerEndMs = null;
+      return;
+    }
+    var ms = state.timerMinutes * 60000;
+    state.timerEndMs = Date.now() + ms;
+    autoTimerId = setTimeout(function () {
+      autoTimerId = null;
+      stop(3.0);
+      if (typeof onAutoStopCb === 'function') {
+        try { onAutoStopCb(); } catch (e) {}
+      }
+    }, ms);
+  }
+
+  function start(type, volume, timerMin, onAutoStop) {
     if (type === 'pink' || type === 'brown' || type === 'shush') {
       state.type = type;
     }
     if (typeof volume === 'number' && isFinite(volume)) {
       state.volume = Math.max(0.05, Math.min(1, volume));
     }
+    if (typeof timerMin === 'number' && isFinite(timerMin)) {
+      state.timerMinutes = Math.max(0, Math.round(timerMin));
+    }
+    if (typeof onAutoStop === 'function') {
+      onAutoStopCb = onAutoStop;
+    }
     state.playing = true;
     try {
       buildGraph();
     } catch (e) {}
+    scheduleAutoTimer();
     return getState();
   }
 
-  function stop() {
+  function stop(fadeSec) {
     state.playing = false;
+    state.timerEndMs = null;
+    if (autoTimerId) {
+      clearTimeout(autoTimerId);
+      autoTimerId = null;
+    }
+    var ramp = typeof fadeSec === 'number' && fadeSec > 0 ? fadeSec : 0.55;
     if (ctx && gainNode) {
       try {
         gainNode.gain.cancelScheduledValues(ctx.currentTime);
         gainNode.gain.setValueAtTime(gainNode.gain.value, ctx.currentTime);
-        gainNode.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.55);
+        gainNode.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + ramp);
       } catch (e) {}
       stopTimeout = setTimeout(function () {
         teardownNodes();
-      }, 600);
+      }, Math.round((ramp + 0.1) * 1000));
     } else {
       teardownNodes();
     }
     return getState();
   }
 
-  function toggle(type, volume) {
+  function toggle(type, volume, timerMin, onAutoStop) {
     if (state.playing) return stop();
-    return start(type, volume);
+    return start(type, volume, timerMin, onAutoStop);
+  }
+
+  function setTimer(minutes, onAutoStop) {
+    var m = Math.max(0, Math.round(Number(minutes) || 0));
+    state.timerMinutes = m;
+    if (typeof onAutoStop === 'function') {
+      onAutoStopCb = onAutoStop;
+    }
+    if (state.playing) {
+      scheduleAutoTimer();
+    } else {
+      state.timerEndMs = null;
+    }
+    return getState();
   }
 
   function setType(type) {
@@ -196,10 +247,17 @@
   }
 
   function getState() {
+    var remainingMin = null;
+    if (state.playing && state.timerEndMs) {
+      remainingMin = Math.max(0, Math.ceil((state.timerEndMs - Date.now()) / 60000));
+    }
     return {
       playing: state.playing,
       type: state.type,
-      volume: state.volume
+      volume: state.volume,
+      timerMinutes: state.timerMinutes,
+      timerEndMs: state.timerEndMs,
+      remainingMin: remainingMin
     };
   }
 
@@ -210,6 +268,7 @@
     toggle: toggle,
     setType: setType,
     setVolume: setVolume,
+    setTimer: setTimer,
     getState: getState
   };
 })(window);

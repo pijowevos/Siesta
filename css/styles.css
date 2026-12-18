@@ -1629,3 +1629,68 @@ button, input, select, textarea {
   border-radius: 999px;
   background: linear-gradient(90deg, var(--accent), var(--mint));
 }
+
+.day-tag-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+}
+
+.day-tag-bar.is-atypical {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: var(--amber-soft);
+}
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.report-table th,
+.report-table td {
+  text-align: left;
+  padding: 6px 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.report-table th {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  .app-main,
+  .bottom-nav,
+  #siesta-toast {
+    display: none !important;
+  }
+  .modal-backdrop {
+    position: static !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    display: block !important;
+  }
+  .modal-sheet {
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+  }
+  .report-no-print,
+  .sheet-handle {
+    display: none !important;
+  }
+}
