@@ -739,7 +739,8 @@
         lastAdjInfo = computeNapPressureAdjustment(durMin, learned.wakeWindows[Math.min(i + 1, learned.wakeWindows.length - 1)]);
       } else if (i === completedNaps.length && activeNapForDay) {
         var elapsedActMin = Math.max(0, (now - activeNapForDay.startMs) / MIN_MS);
-        var projectedEndMs = Math.max(now + 10 * MIN_MS, activeNapForDay.startMs + expectedDur * MIN_MS);
+        var expectedEndMs = activeNapForDay.startMs + expectedDur * MIN_MS;
+        var projectedEndMs = now >= expectedEndMs ? (now + 5 * MIN_MS) : expectedEndMs;
         var projectedDurMin = Math.round((projectedEndMs - activeNapForDay.startMs) / MIN_MS);
         var priorActWW = Math.max(0, Math.round((activeNapForDay.startMs - prevWakeMs) / MIN_MS));
         predictedNapTotalMin += projectedDurMin;
@@ -748,6 +749,7 @@
           status: 'active',
           index: i + 1,
           startMs: activeNapForDay.startMs,
+          expectedEndMs: expectedEndMs,
           projectedEndMs: projectedEndMs,
           expectedDurMin: expectedDur,
           elapsedMin: elapsedActMin,
@@ -951,13 +953,15 @@
       elapsedMin = Math.max(0, (now - activeNapItem.startMs) / MIN_MS);
       currentWakeWindowMin = activeNapItem.expectedDurMin;
       progressPct = clamp((elapsedMin / Math.max(15, activeNapItem.expectedDurMin)) * 100, 0, 100);
+      var napIdealMs = activeNapItem.expectedEndMs || activeNapItem.projectedEndMs;
       nextEvent = {
         kind: 'wake_from_nap',
         label: en ? 'Estimated wake' : 'Despertar estimado',
-        idealMs: activeNapItem.projectedEndMs,
-        windowStartMs: activeNapItem.projectedEndMs - 10 * MIN_MS,
-        windowEndMs: activeNapItem.projectedEndMs + 10 * MIN_MS,
-        countdownMin: (activeNapItem.projectedEndMs - now) / MIN_MS,
+        idealMs: napIdealMs,
+        windowStartMs: napIdealMs - 10 * MIN_MS,
+        windowEndMs: napIdealMs + 10 * MIN_MS,
+        countdownMin: (napIdealMs - now) / MIN_MS,
+        isOvertime: now > napIdealMs,
         adjustmentMin: 0,
         adjustmentReason: null
       };

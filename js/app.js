@@ -409,11 +409,14 @@
       });
 
       if (schedule.nextEvent) {
+        var sleepCdText = (schedule.nextEvent.kind === 'wake_from_nap' && schedule.nextEvent.countdownMin < 0)
+          ? ('+' + E.formatDuration(Math.abs(schedule.nextEvent.countdownMin)) + ' extra')
+          : E.formatCountdown(schedule.nextEvent.countdownMin);
         sweetHtml =
           '<div class="sweetspot-panel">' +
             '<div class="sweetspot-top">' +
               '<span class="sweetspot-title">' + esc(schedule.nextEvent.label) + ': ' + E.formatTime(schedule.nextEvent.idealMs) + '</span>' +
-              '<span class="sweetspot-countdown" data-live="countdown">' + esc(E.formatCountdown(schedule.nextEvent.countdownMin)) + '</span>' +
+              '<span class="sweetspot-countdown" data-live="countdown">' + esc(sleepCdText) + '</span>' +
             '</div>' +
             '<div class="sweetspot-window">' +
               '<span>' + esc(tr('est_duration')) + '</span>' +
@@ -707,16 +710,17 @@
               '</button>' +
             '</div>';
         } else if (item.status === 'active') {
+          var actEndMs = item.expectedEndMs || item.projectedEndMs;
           html +=
             '<div class="tl-item">' +
               '<div class="tl-rail"><div class="tl-line tl-line-top"></div><div class="tl-dot active"></div><div class="tl-line tl-line-bottom"></div></div>' +
               '<button type="button" class="tl-card is-active" data-action="edit-active">' +
                 '<div class="tl-card-row">' +
                   '<span class="tl-title">' + esc(tr('nap_active_tl', { n: item.index })) + '</span>' +
-                  '<span class="tl-time">' + E.formatTime(item.startMs) + ' – ~' + E.formatTime(item.projectedEndMs) + '</span>' +
+                  '<span class="tl-time">' + E.formatTime(item.startMs) + ' – ~' + E.formatTime(actEndMs) + '</span>' +
                 '</div>' +
                 '<div class="tl-meta">' +
-                  '<span>' + esc(isEn() ? 'Est. wake ' : 'Fin estimado en ') + E.formatTime(item.projectedEndMs) + '</span>' +
+                  '<span>' + esc(isEn() ? 'Est. wake ' : 'Fin estimado en ') + E.formatTime(actEndMs) + '</span>' +
                   '<span>' + esc(isEn() ? 'Prior wake: ' : 'Vigilia previa: ') + E.formatDuration(item.priorWakeMin) + '</span>' +
                 '</div>' +
               '</button>' +
@@ -2711,7 +2715,9 @@
     var cdEl = document.querySelector('[data-live="countdown"]');
     if (cdEl && currentSchedule.nextEvent) {
       var cdMin = (currentSchedule.nextEvent.idealMs - now) / E.MIN_MS;
-      cdEl.textContent = E.formatCountdown(cdMin);
+      cdEl.textContent = (currentSchedule.nextEvent.kind === 'wake_from_nap' && cdMin < 0)
+        ? ('+' + E.formatDuration(Math.abs(cdMin)) + ' extra')
+        : E.formatCountdown(cdMin);
     }
 
     var nowLine = document.querySelector('[data-live-now-line="1"]');

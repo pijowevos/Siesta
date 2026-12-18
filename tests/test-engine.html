@@ -860,6 +860,24 @@
       window.SiestaI18n.setLang('es');
       assert(window.SiestaI18n.translateTag('Cuna') === 'Cuna' && E.formatDateLabelEs(dayKey, dayKey) === 'Hoy', 'SiestaI18n restores Spanish engine/tag output');
 
+      // 29. Fixed active wake estimate (does not drift when within 10m or overtime)
+      var napStartFixed = E.timeStringToMs(dayKey, '13:00');
+      var baseExpectedEnd = napStartFixed + baseState.profile ? 0 : 0;
+      var stNear = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: { id: 'act_fix', type: 'nap', startMs: napStartFixed },
+        entries: [{ id: 'w1', type: 'wake', startMs: wakeMs, endMs: null }]
+      };
+      var schedEarlyNap = E.predictDaySchedule(dayKey, stNear, napStartFixed + 10 * E.MIN_MS);
+      var actEarly = schedEarlyNap.timeline.filter(function (x) { return x.status === 'active'; })[0];
+      var schedNearEnd = E.predictDaySchedule(dayKey, stNear, actEarly.expectedEndMs - 3 * E.MIN_MS);
+      var actNearEnd = schedNearEnd.timeline.filter(function (x) { return x.status === 'active'; })[0];
+      var schedOvertime = E.predictDaySchedule(dayKey, stNear, actEarly.expectedEndMs + 15 * E.MIN_MS);
+      var actOvertime = schedOvertime.timeline.filter(function (x) { return x.status === 'active'; })[0];
+      assert(actEarly.expectedEndMs === actNearEnd.expectedEndMs && actNearEnd.expectedEndMs === actOvertime.expectedEndMs, 'Active nap expectedEndMs remains fixed before end, 3m before end, and in overtime');
+      assert(schedNearEnd.nextEvent.idealMs === actEarly.expectedEndMs && schedOvertime.nextEvent.idealMs === actEarly.expectedEndMs && schedOvertime.nextEvent.isOvertime === true, 'nextEvent.idealMs locks to expectedEndMs and marks isOvertime when past due');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

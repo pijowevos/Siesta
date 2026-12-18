@@ -291,14 +291,16 @@
               '</div>' +
             '</button>';
         } else if (item.status === 'active') {
+          var actEndDisplayMs = item.expectedEndMs || item.projectedEndMs;
+          var actVisualEndMs = Math.max(actEndDisplayMs, now);
           var ay = yForMs(item.startMs);
-          var aDur = Math.max(30, Math.round((item.projectedEndMs - item.startMs) / E.MIN_MS));
+          var aDur = Math.max(30, Math.round((actVisualEndMs - item.startMs) / E.MIN_MS));
           var ah = Math.max(42, aDur * pxPerMin);
           itemsHtml +=
             '<button type="button" class="scale-block is-active" style="top:' + ay.toFixed(1) + 'px;height:' + ah.toFixed(1) + 'px" data-action="edit-active">' +
               '<div class="scale-block-row">' +
                 '<span class="scale-block-title">' + (en ? '💤 Nap ' : '💤 Siesta ') + item.index + (en ? ' (in progress)' : ' (en curso)') + '</span>' +
-                '<span class="scale-block-time">' + E.formatTime(item.startMs) + '–~' + E.formatTime(item.projectedEndMs) + '</span>' +
+                '<span class="scale-block-time">' + E.formatTime(item.startMs) + '–~' + E.formatTime(actEndDisplayMs) + '</span>' +
               '</div>' +
             '</button>';
         } else {
