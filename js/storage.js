@@ -3,6 +3,7 @@
 
   var STORAGE_KEY = 'siesta_app_v1';
   var lastDeleted = null;
+  var lastStopped = null;
 
   function clone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -44,6 +45,7 @@
       profileUpdatedAt: 0,
       settings: {
         theme: 'auto',
+        lang: 'auto',
         remindersEnabled: false,
         reminderLeadMin: 15,
         timelineView: 'scale',
@@ -193,6 +195,9 @@
       if (raw.settings.theme === 'auto' || raw.settings.theme === 'dark' || raw.settings.theme === 'light' || raw.settings.theme === 'oled') {
         base.settings.theme = raw.settings.theme;
       }
+      if (raw.settings.lang === 'auto' || raw.settings.lang === 'es' || raw.settings.lang === 'en') {
+        base.settings.lang = raw.settings.lang;
+      }
       base.settings.remindersEnabled = Boolean(raw.settings.remindersEnabled);
       var rl = Number(raw.settings.reminderLeadMin);
       if (rl === 5 || rl === 10 || rl === 15 || rl === 20) {
@@ -310,6 +315,7 @@
     if (!st.babies || !st.babies[babyId]) return st;
     st.activeBabyId = babyId;
     lastDeleted = null;
+    lastStopped = null;
     return save(st, { skipSync: true, keepBabiesMap: true });
   }
 
@@ -325,6 +331,7 @@
     st.babies[newId] = b;
     st.activeBabyId = newId;
     lastDeleted = null;
+    lastStopped = null;
     return save(st, { keepBabiesMap: true });
   }
 
@@ -340,6 +347,7 @@
     var remaining = Object.keys(st.babies);
     st.activeBabyId = remaining[0];
     lastDeleted = null;
+    lastStopped = null;
     return { ok: true, state: save(st, { keepBabiesMap: true }) };
   }
 
@@ -451,10 +459,36 @@
     state.activeSession = null;
     state.activeUpdatedAt = now;
     if (entry) {
+      lastStopped = {
+        babyId: state.activeBabyId || 'b_main',
+        entryId: entry.id,
+        activeSession: clone(act)
+      };
       state.entries.push(entry);
       state.entries.sort(function (a, b) { return a.startMs - b.startMs; });
     }
     return { state: save(state), entry: entry };
+  }
+
+  function undoStopSession() {
+    if (!lastStopped || !lastStopped.activeSession) return null;
+    var snap = lastStopped;
+    lastStopped = null;
+    var state = load();
+    if ((state.activeBabyId || 'b_main') !== snap.babyId) return null;
+
+    var nextEntries = [];
+    for (var i = 0; i < state.entries.length; i++) {
+      if (state.entries[i].id !== snap.entryId) {
+        nextEntries.push(state.entries[i]);
+      }
+    }
+    state.entries = nextEntries;
+    if (!state.deletedIds) state.deletedIds = {};
+    state.deletedIds[snap.entryId] = Date.now();
+    state.activeSession = clone(snap.activeSession);
+    state.activeUpdatedAt = Date.now();
+    return save(state);
   }
 
   function cancelActiveSession() {
@@ -562,6 +596,7 @@
 
   function resetAll() {
     lastDeleted = null;
+    lastStopped = null;
     var fresh = defaultState();
     try {
       global.localStorage.removeItem(STORAGE_KEY);
@@ -742,6 +777,7 @@
     };
 
     lastDeleted = null;
+    lastStopped = null;
     return save(state, { skipSync: true });
   }
 
@@ -763,6 +799,7 @@
     updateActiveMeta: updateActiveMeta,
     logActiveNightWake: logActiveNightWake,
     stopSession: stopSession,
+    undoStopSession: undoStopSession,
     cancelActiveSession: cancelActiveSession,
     addEntry: addEntry,
     updateEntry: updateEntry,

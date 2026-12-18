@@ -1,4 +1,4 @@
-const CACHE_NAME = 'siesta-v15';
+const CACHE_NAME = 'siesta-v16';
 const APP_SHELL = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const APP_SHELL = [
   './js/sync.js',
   './js/sqlite-reader.js',
   './js/importer.js',
+  './js/i18n.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon.svg',

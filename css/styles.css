@@ -1806,3 +1806,10 @@ button, input, select, textarea {
   line-height: 1.45;
   color: var(--text-muted);
 }
+
+.quick-tools-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

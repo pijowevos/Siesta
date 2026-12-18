@@ -15,6 +15,7 @@
   <script src="../js/sync.js"></script>
   <script src="../js/sqlite-reader.js"></script>
   <script src="../js/importer.js"></script>
+  <script src="../js/i18n.js"></script>
 </head>
 <body>
   <h1>Siesta — Suite de verificación</h1>
@@ -815,6 +816,22 @@
       }
       var gCards = E.computeGuidance(gEntriesShort, oliverBirth, E.timeStringToMs(dayKey, '18:00'), {});
       assert(gCards.length >= 2 && gCards[0].title.indexOf('12 meses') !== -1 && gCards[1].title.indexOf('siestas cortas') !== -1, 'computeGuidance surfaces age milestone and short-nap streak');
+
+      // 26. Undo accidental stopSession & ES/EN i18n
+      S.resetAll();
+      S.updateProfile({ name: 'Leo', birthDate: birth6m });
+      var activeStartMs = Date.now() - 25 * E.MIN_MS;
+      S.startSession('nap', activeStartMs);
+      var stopOut = S.stopSession(Date.now());
+      assert(stopOut.entry && S.load().activeSession === null && S.load().entries.length === 1, 'stopSession closes active nap into entries');
+      var undone = S.undoStopSession();
+      var postUndo = S.load();
+      assert(undone && postUndo.activeSession && postUndo.activeSession.startMs === activeStartMs && postUndo.entries.length === 0 && postUndo.deletedIds[stopOut.entry.id] > 0, 'S.undoStopSession restores active timer and tombstones stopped entry');
+
+      window.SiestaI18n.setLang('en');
+      assert(window.SiestaI18n.getLang() === 'en' && window.SiestaI18n.t('nav_today') === 'Today' && window.SiestaI18n.t('nap_saved', { dur: '45m' }) === 'Nap saved (45m)', 'SiestaI18n translates keys and variables to English');
+      window.SiestaI18n.setLang('es');
+      assert(window.SiestaI18n.getLang() === 'es' && window.SiestaI18n.t('nav_today') === 'Hoy', 'SiestaI18n restores Spanish language cleanly');
 
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;

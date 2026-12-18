@@ -7,6 +7,17 @@
   var N = global.SiestaNoise;
   var Y = global.SiestaSync;
   var I = global.SiestaImporter;
+  var L = global.SiestaI18n;
+
+  function tr(key, vars) {
+    return (L && typeof L.t === 'function') ? L.t(key, vars) : key;
+  }
+
+  function haptic(ms) {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try { navigator.vibrate(ms || 15); } catch (e) {}
+    }
+  }
 
   var ui = {
     tab: 'hoy', // 'hoy' | 'resumen' | 'ajustes'
@@ -23,6 +34,8 @@
     pushSubscribed: false,
     lastActiveSig: null,
     showWhy: false,
+    showForgot: false,
+    showDayTags: false,
     sim: { open: false, startOffsetMin: 0, durOffsetMin: 0 }
   };
 
@@ -202,14 +215,15 @@
     return (global.matchMedia && global.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
   }
 
-  function showToast(message, showUndo) {
+  function showToast(message, undoAction) {
     if (ui.toastTimer) clearTimeout(ui.toastTimer);
-    ui.toast = { message: message, showUndo: Boolean(showUndo) };
+    var act = undoAction === true ? 'undo-delete' : (typeof undoAction === 'string' ? undoAction : '');
+    ui.toast = { message: message, undoAction: act };
     renderToastOnly();
     ui.toastTimer = setTimeout(function () {
       ui.toast = null;
       renderToastOnly();
-    }, 5000);
+    }, act ? 6000 : 5000);
   }
 
   function renderToastOnly() {
@@ -221,7 +235,7 @@
     el.className = 'toast';
     el.innerHTML =
       '<span>' + esc(ui.toast.message) + '</span>' +
-      (ui.toast.showUndo ? '<button type="button" class="toast-undo" data-action="undo-delete">Deshacer</button>' : '');
+      (ui.toast.undoAction ? '<button type="button" class="toast-undo" data-action="' + esc(ui.toast.undoAction) + '">' + esc(tr('undo_btn')) + '</button>' : '');
     document.body.appendChild(el);
   }
 
@@ -377,9 +391,9 @@
         progressPct: schedule.progressPct,
         sweetSpotState: 'early',
         isSleeping: true,
-        centerTop: isNight ? 'Sueño nocturno' : 'Siesta en curso',
+        centerTop: isNight ? tr('night_sleep') : tr('nap_in_progress'),
         centerMain: E.formatTimerHMS(secElapsed),
-        centerSub: 'Inicio ' + E.formatTime(active.startMs),
+        centerSub: tr('start_label', { time: E.formatTime(active.startMs) }),
         liveAttr: 'data-live="nap-elapsed"'
       });
 
@@ -391,7 +405,7 @@
               '<span class="sweetspot-countdown" data-live="countdown">' + esc(E.formatCountdown(schedule.nextEvent.countdownMin)) + '</span>' +
             '</div>' +
             '<div class="sweetspot-window">' +
-              '<span>Duración estimada</span>' +
+              '<span>' + esc(tr('est_duration')) + '</span>' +
               '<span>' + esc(E.formatDuration(schedule.currentWakeWindowMin)) + '</span>' +
             '</div>' +
           '</div>';
@@ -399,7 +413,7 @@
 
       primaryBtnHtml =
         '<button type="button" class="primary-cta is-stop" data-action="stop-active">' +
-          (isNight ? '☀️ Despertó por la mañana' : '☀️ Despertó · Terminar siesta') +
+          esc(isNight ? tr('stop_night') : tr('stop_nap')) +
         '</button>';
 
       secondaryHtml =
@@ -427,12 +441,12 @@
         progressPct: 100,
         sweetSpotState: 'sweetspot',
         isSleeping: true,
-        centerTop: 'Buenas noches',
+        centerTop: tr('good_night'),
         centerMain: '🌙',
-        centerSub: 'Día completado'
+        centerSub: tr('day_done')
       });
       primaryBtnHtml =
-        '<button type="button" class="primary-cta" data-action="open-modal" data-type="nap">+ Registrar siesta</button>';
+        '<button type="button" class="primary-cta" data-action="open-modal" data-type="nap">' + esc(tr('add_nap_btn')) + '</button>';
     } else {
       // Awake
       var awakeMin = Math.max(0, (now - schedule.lastWakeMs) / E.MIN_MS);
@@ -440,9 +454,9 @@
         progressPct: schedule.progressPct,
         sweetSpotState: schedule.sweetSpotState,
         isSleeping: false,
-        centerTop: 'Despierto hace',
+        centerTop: tr('awake_for'),
         centerMain: E.formatDuration(awakeMin),
-        centerSub: 'Ventana ~' + E.formatDuration(schedule.currentWakeWindowMin),
+        centerSub: tr('window_est', { dur: E.formatDuration(schedule.currentWakeWindowMin) }),
         liveAttr: 'data-live="awake-elapsed"'
       });
 
@@ -481,7 +495,7 @@
           breakdownHtml =
             '<div class="why-breakdown">' +
               bRows +
-              '<div class="why-item is-total"><span>Ventana final</span><span class="tabular">' + esc(E.formatDuration(ev.wakeWindowMin)) + '</span></div>' +
+              '<div class="why-item is-total"><span>' + esc(tr('final_window')) + '</span><span class="tabular">' + esc(E.formatDuration(ev.wakeWindowMin)) + '</span></div>' +
             '</div>';
         }
 
@@ -497,7 +511,7 @@
             '</div>' +
             '<div class="why-row-wrap">' +
               '<div class="reason-pill">✨ ' + esc(reasonText) + '</div>' +
-              '<button type="button" class="why-toggle-btn" data-action="toggle-why">' + (ui.showWhy ? 'Ocultar' : '¿Por qué?') + '</button>' +
+              '<button type="button" class="why-toggle-btn" data-action="toggle-why">' + esc(ui.showWhy ? tr('hide_btn') : tr('why_btn')) + '</button>' +
             '</div>' +
             breakdownHtml +
             routineCue +
@@ -505,24 +519,14 @@
       }
 
       primaryBtnHtml =
-        '<button type="button" class="primary-cta" data-action="start-nap">💤 Iniciar siesta</button>';
+        '<button type="button" class="primary-cta" data-action="start-nap">' + esc(tr('start_nap')) + '</button>';
 
       var nPlaying = N && N.getState().playing;
       secondaryHtml =
         '<div class="secondary-actions">' +
-          '<button type="button" class="ghost-btn" data-action="open-modal" data-type="nap">+ Siesta pasada</button>' +
-          '<button type="button" class="ghost-btn" data-action="start-night">🌙 Acostar noche</button>' +
-          (!nPlaying ? '<button type="button" class="ghost-btn" data-action="noise-toggle">🔊 Ruido blanco</button>' : '') +
-        '</div>' +
-        '<div class="quick-past-bar">' +
-          '<span class="panel-sub">⏱ ¿Se olvidó el cronómetro?</span>' +
-          '<div class="wake-chips">' +
-            '<button type="button" class="chip-btn" data-action="start-nap-ago" data-ago="15">Empezó hace 15m</button>' +
-            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="30">Durmió 30m</button>' +
-            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="45">Durmió 45m</button>' +
-            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="60">Durmió 1h</button>' +
-            '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="90">Durmió 1h 30m</button>' +
-          '</div>' +
+          '<button type="button" class="ghost-btn" data-action="open-modal" data-type="nap">' + esc(tr('past_nap')) + '</button>' +
+          '<button type="button" class="ghost-btn" data-action="start-night">' + esc(tr('start_night')) + '</button>' +
+          (!nPlaying ? '<button type="button" class="ghost-btn" data-action="noise-toggle">' + esc(tr('white_noise')) + '</button>' : '') +
         '</div>';
     }
 
@@ -545,20 +549,51 @@
       buttons += '<button type="button" class="nap-pill ' + (active ? 'is-active' : '') + '" data-action="set-day-naps" data-naps="' + n + '">' + n + '</button>';
     }
     var viewMode = (state.settings && state.settings.timelineView) || 'scale';
-    var canSim = schedule.isToday && schedule.mode === 'awake';
     return (
       '<div class="section-bar">' +
-        '<span class="section-title">Plan del día</span>' +
+        '<span class="section-title">' + esc(tr('day_plan')) + '</span>' +
         '<div class="nap-count-pills" role="group" aria-label="Número de siestas">' + buttons + '</div>' +
       '</div>' +
       '<div class="section-bar">' +
-        '<span class="panel-sub">Vista del día</span>' +
+        '<span class="panel-sub">' + esc(tr('day_view')) + '</span>' +
         '<div class="nap-count-pills" role="group" aria-label="Modo de vista">' +
-          (canSim ? '<button type="button" class="nap-pill ' + (ui.sim.open ? 'is-active' : '') + '" data-action="toggle-sim">🔮 Simular</button>' : '') +
-          '<button type="button" class="nap-pill ' + (viewMode === 'scale' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="scale">Escala</button>' +
-          '<button type="button" class="nap-pill ' + (viewMode === 'list' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="list">Lista</button>' +
+          '<button type="button" class="nap-pill ' + (viewMode === 'scale' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="scale">' + esc(tr('scale')) + '</button>' +
+          '<button type="button" class="nap-pill ' + (viewMode === 'list' ? 'is-active' : '') + '" data-action="set-timeline-view" data-view="list">' + esc(tr('list')) + '</button>' +
         '</div>' +
       '</div>'
+    );
+  }
+
+  function renderQuickToolsRow(schedule) {
+    var canAwakeTools = schedule.isToday && schedule.mode === 'awake';
+    var tagMap = { sick: '🤒 Malito', teething: '🦷 Dientes', travel: '✈️ Viaje', daycare: '🏫 Guardería' };
+    var dayPillLbl = schedule.dayTag ? (tagMap[schedule.dayTag] || tr('quick_day')) : tr('quick_day');
+    return (
+      '<div class="quick-tools-row">' +
+        (canAwakeTools
+          ? '<button type="button" class="chip-btn ' + (ui.showForgot ? 'is-active' : '') + '" data-action="toggle-forgot">' + esc(tr('quick_forgot')) + '</button>'
+          : '') +
+        '<button type="button" class="chip-btn ' + (ui.showDayTags || schedule.dayTag ? 'is-active' : '') + '" data-action="toggle-day-tags-panel">' + esc(dayPillLbl) + '</button>' +
+        (canAwakeTools
+          ? '<button type="button" class="chip-btn ' + (ui.sim.open ? 'is-active' : '') + '" data-action="toggle-sim">' + esc(tr('quick_sim')) + '</button>'
+          : '') +
+      '</div>'
+    );
+  }
+
+  function renderForgotQuickBar(schedule) {
+    if (!ui.showForgot || !schedule.isToday || schedule.mode !== 'awake') return '';
+    return (
+      '<section class="sim-bar">' +
+        '<span class="panel-sub">' + esc(tr('forgot_title')) + '</span>' +
+        '<div class="wake-chips">' +
+          '<button type="button" class="chip-btn" data-action="start-nap-ago" data-ago="15">Empezó hace 15m</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="30">Durmió 30m</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="45">Durmió 45m</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="60">Durmió 1h</button>' +
+          '<button type="button" class="chip-btn" data-action="quick-past-nap" data-dur="90">Durmió 1h 30m</button>' +
+        '</div>' +
+      '</section>'
     );
   }
 
@@ -595,15 +630,15 @@
       '<div class="day-summary-card">' +
         '<div class="summary-metric">' +
           '<span class="summary-val">' + schedule.totals.completedNaps + ' / ' + schedule.targetNaps + '</span>' +
-          '<span class="summary-lbl">Siestas hechas</span>' +
+          '<span class="summary-lbl">' + esc(tr('naps_done')) + '</span>' +
         '</div>' +
         '<div class="summary-metric">' +
           '<span class="summary-val">' + E.formatDuration(schedule.totals.completedNapMin) + '</span>' +
-          '<span class="summary-lbl">Sueño diurno</span>' +
+          '<span class="summary-lbl">' + esc(tr('day_sleep')) + '</span>' +
         '</div>' +
         '<div class="summary-metric">' +
           '<span class="summary-val">~' + E.formatDuration(schedule.totals.predictedTotalNapMin) + '</span>' +
-          '<span class="summary-lbl">Total previsto</span>' +
+          '<span class="summary-lbl">' + esc(tr('predicted_total')) + '</span>' +
         '</div>' +
       '</div>'
     );
@@ -766,6 +801,7 @@
   }
 
   function renderDayTagBar(schedule) {
+    if (!ui.showDayTags) return '';
     var tag = schedule.dayTag || '';
     var tagOpts = [
       { id: 'sick', l: '🤒 Malito' },
@@ -805,6 +841,8 @@
       renderHeroCard(state, currentSchedule) +
       debtHtml +
       renderNapCountSelector(state, currentSchedule) +
+      renderQuickToolsRow(currentSchedule) +
+      renderForgotQuickBar(currentSchedule) +
       renderSimBar(currentSchedule) +
       renderDayTagBar(currentSchedule) +
       bodyTimeline
@@ -848,7 +886,7 @@
 
     return (
       '<div class="section-bar">' +
-        '<span class="section-title">Patrones de sueño</span>' +
+        '<span class="section-title">' + esc(tr('sleep_patterns')) + '</span>' +
         '<div class="nap-count-pills">' +
           '<button type="button" class="nap-pill ' + (ui.statsDays === 7 ? 'is-active' : '') + '" data-action="set-stats-days" data-days="7">7 días</button>' +
           '<button type="button" class="nap-pill ' + (ui.statsDays === 14 ? 'is-active' : '') + '" data-action="set-stats-days" data-days="14">14 días</button>' +
@@ -896,7 +934,7 @@
         if (rows.length === 0) return '';
         return (
           '<section class="card-panel">' +
-            '<div class="panel-head"><span class="panel-title">💡 Patrones detectados</span><span class="panel-sub">Últimos ' + ui.statsDays + ' días</span></div>' +
+            '<div class="panel-head"><span class="panel-title">' + esc(tr('detected_insights')) + '</span><span class="panel-sub">' + ui.statsDays + 'd</span></div>' +
             '<div class="insight-list">' + rows.join('') + '</div>' +
           '</section>'
         );
@@ -914,7 +952,7 @@
         }).join('');
         return (
           '<section class="card-panel">' +
-            '<div class="panel-head"><span class="panel-title">🧭 Guía según edad y racha</span></div>' +
+            '<div class="panel-head"><span class="panel-title">' + esc(tr('guidance_title')) + '</span></div>' +
             '<div class="guidance-list">' + gItems + '</div>' +
           '</section>'
         );
@@ -948,7 +986,7 @@
         '</div>' +
         '<div class="ww-compare-list">' + wwRowsHtml + '</div>' +
       '</section>' +
-      '<button type="button" class="btn-block primary" data-action="open-pediatric-report">📄 Informe para pediatra (PDF / HTML)</button>'
+      '<button type="button" class="btn-block primary" data-action="open-pediatric-report">' + esc(tr('pediatric_report_btn')) + '</button>'
     );
   }
 
@@ -980,7 +1018,7 @@
 
     return (
       '<form id="settings-form" class="card-panel form-stack">' +
-        '<div class="panel-title">Perfil del bebé</div>' +
+        '<div class="panel-title">' + esc(tr('sec_profile')) + '</div>' +
         '<div class="field">' +
           '<label for="set-name">Nombre</label>' +
           '<input id="set-name" class="input" type="text" maxlength="30" value="' + esc(p.name) + '" placeholder="Nombre del bebé">' +
@@ -1015,22 +1053,30 @@
           '<div class="nap-count-pills" style="align-self:flex-start">' + needPills + '</div>' +
         '</div>' +
         '<button type="submit" class="btn-block primary">Guardar cambios</button>' +
-        '<button type="button" class="btn-block" data-action="open-baby-switcher">👶 Gestionar bebés / Añadir hermano</button>' +
+        '<button type="button" class="btn-block" data-action="open-baby-switcher">' + esc(tr('manage_babies_btn')) + '</button>' +
       '</form>' +
       '<section class="card-panel form-stack">' +
-        '<div class="panel-title">Apariencia y habitación oscura</div>' +
+        '<div class="panel-title">' + esc(tr('sec_appearance')) + '</div>' +
         '<div class="nap-count-pills" style="align-self:flex-start;flex-wrap:wrap">' +
           '<button type="button" class="nap-pill ' + (s.theme === 'auto' ? 'is-active' : '') + '" data-action="set-theme" data-theme="auto">Automático</button>' +
           '<button type="button" class="nap-pill ' + (s.theme === 'dark' ? 'is-active' : '') + '" data-action="set-theme" data-theme="dark">Noche</button>' +
           '<button type="button" class="nap-pill ' + (s.theme === 'oled' ? 'is-active' : '') + '" data-action="set-theme" data-theme="oled">Cuna OLED</button>' +
           '<button type="button" class="nap-pill ' + (s.theme === 'light' ? 'is-active' : '') + '" data-action="set-theme" data-theme="light">Día</button>' +
         '</div>' +
+        '<div class="field">' +
+          '<label>' + esc(tr('sec_language')) + '</label>' +
+          '<div class="nap-count-pills" style="align-self:flex-start">' +
+            '<button type="button" class="nap-pill ' + ((s.lang || 'auto') === 'auto' ? 'is-active' : '') + '" data-action="set-lang" data-lang="auto">' + esc(tr('lang_auto')) + '</button>' +
+            '<button type="button" class="nap-pill ' + (s.lang === 'es' ? 'is-active' : '') + '" data-action="set-lang" data-lang="es">' + esc(tr('lang_es')) + '</button>' +
+            '<button type="button" class="nap-pill ' + (s.lang === 'en' ? 'is-active' : '') + '" data-action="set-lang" data-lang="en">' + esc(tr('lang_en')) + '</button>' +
+          '</div>' +
+        '</div>' +
         '<button type="button" class="btn-block" data-action="toggle-noise-autostop">' +
           (s.noiseAutoStop ? '🔈 Parar ruido blanco al terminar siesta: Sí' : '🔈 Parar ruido blanco al terminar siesta: No') +
         '</button>' +
       '</section>' +
       '<section class="card-panel form-stack">' +
-        '<div class="panel-title">🔔 Notificaciones y avisos</div>' +
+        '<div class="panel-title">' + esc(tr('sec_notifications')) + '</div>' +
         (function () {
           var isAndroidApp = Boolean(global.SiestaNative);
           var leadMin = Number(s.reminderLeadMin) || 15;
@@ -1074,7 +1120,7 @@
       '</section>' +
       '<section class="card-panel form-stack">' +
         '<div class="panel-head">' +
-          '<span class="panel-title">Sincronización en pareja (2 móviles)</span>' +
+          '<span class="panel-title">' + esc(tr('sec_sync')) + '</span>' +
           '<span class="sync-badge ' + syncBadgeCls + '">' + esc(syncBadgeText) + '</span>' +
         '</div>' +
         '<div class="panel-sub">El servidor ya está conectado. Escribid el <strong>mismo código de familia</strong> en los dos móviles (o envía el enlace a tu pareja) para sincronizar automáticamente.</div>' +
@@ -1111,7 +1157,7 @@
         (sy.enabled ? '<button type="button" class="btn-block danger" data-action="disable-sync">Desactivar sincronización</button>' : '') +
       '</section>' +
       '<section class="card-panel form-stack">' +
-        '<div class="panel-title">Datos y copia de seguridad</div>' +
+        '<div class="panel-title">' + esc(tr('sec_backup')) + '</div>' +
         '<button type="button" class="btn-block primary" data-action="open-bdb-import">📥 Importar desde Baby Daybook</button>' +
         '<button type="button" class="btn-block" data-action="export-json">⬇️ Exportar historial (JSON)</button>' +
         '<label class="btn-block" style="cursor:pointer">⬆️ Importar historial (JSON)<input type="file" id="import-file" accept=".json,application/json" class="hidden"></label>' +
@@ -1132,7 +1178,7 @@
           : '') +
       '</section>' +
       '<section class="card-panel form-stack">' +
-        '<div class="panel-title">Privacidad y aviso informativo</div>' +
+        '<div class="panel-title">' + esc(tr('sec_privacy')) + '</div>' +
         '<div class="panel-sub">Las predicciones de Siesta son orientativas y no sustituyen el consejo de tu pediatra. Sin anuncios ni rastreadores.</div>' +
         '<a class="btn-block" href="privacy.html" style="text-decoration:none">📄 Política de privacidad y uso de datos</a>' +
       '</section>'
@@ -1494,13 +1540,13 @@
     return (
       '<nav class="bottom-nav" aria-label="Navegación principal">' +
         '<button type="button" class="nav-btn ' + (ui.tab === 'hoy' ? 'is-active' : '') + '" data-action="nav" data-tab="hoy">' +
-          '<span class="nav-ico">🌙</span><span>Hoy</span>' +
+          '<span class="nav-ico">🌙</span><span>' + esc(tr('nav_today')) + '</span>' +
         '</button>' +
         '<button type="button" class="nav-btn ' + (ui.tab === 'resumen' ? 'is-active' : '') + '" data-action="nav" data-tab="resumen">' +
-          '<span class="nav-ico">📊</span><span>Resumen</span>' +
+          '<span class="nav-ico">📊</span><span>' + esc(tr('nav_summary')) + '</span>' +
         '</button>' +
         '<button type="button" class="nav-btn ' + (ui.tab === 'ajustes' ? 'is-active' : '') + '" data-action="nav" data-tab="ajustes">' +
-          '<span class="nav-ico">⚙️</span><span>Ajustes</span>' +
+          '<span class="nav-ico">⚙️</span><span>' + esc(tr('nav_settings')) + '</span>' +
         '</button>' +
       '</nav>'
     );
@@ -1511,6 +1557,7 @@
     if (!root) return;
     var state = S.load();
     applyTheme(state.settings.theme);
+    if (L) L.setLang(state.settings.lang || 'auto');
     syncNativeNotification(state);
     ui.lastActiveSig = getActiveSignature(state.activeSession);
 
@@ -1615,6 +1662,14 @@
 
     if (action === 'set-theme') {
       S.updateSettings({ theme: target.getAttribute('data-theme') || 'auto' });
+      render();
+      return;
+    }
+
+    if (action === 'set-lang') {
+      var langPref = target.getAttribute('data-lang') || 'auto';
+      S.updateSettings({ lang: langPref });
+      if (L) L.setLang(langPref);
       render();
       return;
     }
@@ -1881,6 +1936,7 @@
     }
 
     if (action === 'start-nap-ago') {
+      haptic(15);
       var agoMin = parseInt(target.getAttribute('data-ago') || '15', 10) || 15;
       var sAgoMs = Date.now() - agoMin * E.MIN_MS;
       ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
@@ -1897,6 +1953,7 @@
     }
 
     if (action === 'quick-past-nap') {
+      haptic(15);
       var pDurMin = parseInt(target.getAttribute('data-dur') || '45', 10) || 45;
       var pEndMs = Date.now();
       var pStartMs = pEndMs - pDurMin * E.MIN_MS;
@@ -2006,6 +2063,18 @@
       return;
     }
 
+    if (action === 'toggle-forgot') {
+      ui.showForgot = !ui.showForgot;
+      render();
+      return;
+    }
+
+    if (action === 'toggle-day-tags-panel') {
+      ui.showDayTags = !ui.showDayTags;
+      render();
+      return;
+    }
+
     if (action === 'toggle-sim') {
       ui.sim.open = !ui.sim.open;
       render();
@@ -2032,6 +2101,7 @@
     }
 
     if (action === 'log-night-wake') {
+      haptic(15);
       var wMin = parseInt(target.getAttribute('data-min') || '15', 10) || 15;
       S.logActiveNightWake(wMin);
       showToast('Desvelo nocturno añadido (+' + wMin + 'm)', false);
@@ -2093,6 +2163,7 @@
     }
 
     if (action === 'start-nap') {
+      haptic(15);
       var nowNapMs = Date.now();
       ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
       S.startSession('nap', nowNapMs);
@@ -2107,6 +2178,7 @@
     }
 
     if (action === 'start-night') {
+      haptic(15);
       var nowNightMs = Date.now();
       ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
       S.startSession('night', nowNightMs);
@@ -2320,6 +2392,19 @@
     if (action === 'undo-delete') {
       S.undoDelete();
       ui.toast = null;
+      render();
+      return;
+    }
+
+    if (action === 'undo-stop') {
+      if (S.undoStopSession && S.undoStopSession()) {
+        haptic(15);
+        ui.recentNapFeedback = null;
+        ui.lastActiveSig = getActiveSignature(S.load().activeSession);
+        showToast(tr('session_resumed'), false);
+      } else {
+        ui.toast = null;
+      }
       render();
       return;
     }
@@ -2563,6 +2648,7 @@
   function stopActiveFromNative(stopMs) {
     var state = S.load();
     if (!state.activeSession) return false;
+    haptic(20);
     if (N && state.settings.noiseAutoStop && N.getState().playing) {
       N.stop();
     }
@@ -2572,13 +2658,13 @@
     if (res.entry && res.entry.type === 'nap') {
       var dur = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
       ui.recentNapFeedback = { entryId: res.entry.id, durMin: dur };
-      showToast('Siesta guardada (' + E.formatDuration(dur) + ')', false);
+      showToast(tr('nap_saved', { dur: E.formatDuration(dur) }), 'undo-stop');
       if (Y) {
         var bNameStopNap = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
         Y.notifyPartnerPush('☀️ ' + bNameStopNap + ' despertó', 'Siesta de ' + E.formatDuration(dur));
       }
     } else {
-      showToast('Buenos días ☀️ Sueño nocturno guardado', false);
+      showToast(tr('night_saved'), 'undo-stop');
       if (Y && res.entry) {
         var durNight = Math.round((res.entry.endMs - res.entry.startMs) / E.MIN_MS);
         var bNameStopNight = (state.profile && state.profile.name) ? state.profile.name : 'Tu bebé';
@@ -2592,6 +2678,7 @@
   function startNapFromNative(startMs) {
     var state = S.load();
     if (state.activeSession) return false;
+    haptic(15);
     var ts = startMs || Date.now();
     ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
     S.startSession('nap', ts);
@@ -2882,6 +2969,11 @@
     }
     if (search.indexOf('theme=oled') !== -1) {
       S.updateSettings({ theme: 'oled' });
+    }
+    if (search.indexOf('lang=en') !== -1) {
+      S.updateSettings({ lang: 'en' });
+    } else if (search.indexOf('lang=es') !== -1) {
+      S.updateSettings({ lang: 'es' });
     }
     if (search.indexOf('tab=resumen') !== -1) ui.tab = 'resumen';
     else if (search.indexOf('tab=ajustes') !== -1) ui.tab = 'ajustes';
