@@ -16,6 +16,7 @@ class SleepActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val PREFS_NAME = "siesta_native_prefs"
+        const val KEY_LANG = "ui_lang"
         const val KEY_PENDING_STOP_MS = "pending_stop_ms"
         const val KEY_PENDING_START_MS = "pending_start_ms"
         const val ACTION_STOP_SLEEP = "app.siesta.tracker.ACTION_STOP_SLEEP"
@@ -84,20 +85,28 @@ class SleepActionReceiver : BroadcastReceiver() {
             if (!granted) return
         }
 
+        val isEn = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LANG, "") == "en"
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_EVENTS,
-                "Avisos de siesta",
+                if (isEn) "Sleep alerts" else "Avisos de siesta",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Avisos cuando se inicia o termina una siesta o se acerca el SweetSpot"
+                description = if (isEn) {
+                    "Alerts when a nap starts or ends, or SweetSpot approaches"
+                } else {
+                    "Avisos cuando se inicia o termina una siesta o se acerca el SweetSpot"
+                }
             }
             nm.createNotificationChannel(channel)
         }
 
-        val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "✨ SweetSpot próximo"
-        val body = intent.getStringExtra(EXTRA_BODY)?.takeIf { it.isNotBlank() } ?: "Momento de preparar la rutina de sueño"
+        val title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+            ?: if (isEn) "✨ SweetSpot soon" else "✨ SweetSpot próximo"
+        val body = intent.getStringExtra(EXTRA_BODY)?.takeIf { it.isNotBlank() }
+            ?: if (isEn) "Time to start the sleep routine" else "Momento de preparar la rutina de sueño"
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

@@ -9,6 +9,17 @@
       .replace(/"/g, '&quot;');
   }
 
+  function isEn() {
+    return Boolean(global.SiestaI18n && typeof global.SiestaI18n.isEn === 'function' && global.SiestaI18n.isEn());
+  }
+
+  function trTag(val) {
+    if (global.SiestaI18n && typeof global.SiestaI18n.translateTag === 'function') {
+      return global.SiestaI18n.translateTag(val);
+    }
+    return String(val || '');
+  }
+
   function renderWakeRing(opts) {
     var pct = Math.max(0, Math.min(100, opts.progressPct || 0));
     var r = 88;
@@ -65,7 +76,7 @@
 
   function renderRhythmTimeline(dayRows) {
     if (!dayRows || dayRows.length === 0) {
-      return '<div class="empty-chart">Sin datos suficientes todavía.</div>';
+      return '<div class="empty-chart">' + (isEn() ? 'Not enough data yet.' : 'Sin datos suficientes todavía.') + '</div>';
     }
 
     var minHour = 6;
@@ -101,7 +112,7 @@
       var yTop = topPad + i * rowH;
       var yMid = yTop + rowH / 2;
 
-      rowsHtml += '<g class="chart-day-hit" data-action="jump-day" data-day="' + esc(row.dayKey) + '" role="button" tabindex="0" aria-label="Ver ' + esc(row.label) + '">';
+      rowsHtml += '<g class="chart-day-hit" data-action="jump-day" data-day="' + esc(row.dayKey) + '" role="button" tabindex="0" aria-label="' + (isEn() ? 'View ' : 'Ver ') + esc(row.label) + '">';
       rowsHtml += '<rect x="0" y="' + yTop.toFixed(1) + '" width="' + width + '" height="' + rowH + '" fill="transparent"/>';
       rowsHtml += '<text x="4" y="' + (yMid + 4).toFixed(1) + '" class="chart-row-label">' + esc(row.label) + '</text>';
       rowsHtml += '<line x1="' + leftPad + '" y1="' + yMid.toFixed(1) + '" x2="' + (width - rightPad) + '" y2="' + yMid.toFixed(1) + '" class="chart-row-track"/>';
@@ -127,7 +138,7 @@
     }
 
     return (
-      '<svg class="rhythm-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Ritmo diario de siestas">' +
+      '<svg class="rhythm-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="' + (isEn() ? 'Daily nap rhythm' : 'Ritmo diario de siestas') + '">' +
         gridHtml +
         rowsHtml +
       '</svg>'
@@ -136,7 +147,7 @@
 
   function renderDailyTotalsChart(dayRows) {
     if (!dayRows || dayRows.length === 0) {
-      return '<div class="empty-chart">Sin datos suficientes todavía.</div>';
+      return '<div class="empty-chart">' + (isEn() ? 'Not enough data yet.' : 'Sin datos suficientes todavía.') + '</div>';
     }
 
     var width = 360;
@@ -180,7 +191,7 @@
       var bx = colX + (step - barW) / 2;
       var by = topPad + plotH - bh;
 
-      barsHtml += '<g class="chart-day-hit" data-action="jump-day" data-day="' + esc(r.dayKey) + '" role="button" tabindex="0" aria-label="Ver ' + esc(r.label) + '">';
+      barsHtml += '<g class="chart-day-hit" data-action="jump-day" data-day="' + esc(r.dayKey) + '" role="button" tabindex="0" aria-label="' + (isEn() ? 'View ' : 'Ver ') + esc(r.label) + '">';
       barsHtml += '<rect x="' + colX.toFixed(1) + '" y="' + topPad + '" width="' + step.toFixed(1) + '" height="' + (plotH + bottomPad) + '" fill="transparent"/>';
       if (r.totalNapMin > 0) {
         barsHtml += '<rect x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(3, bh).toFixed(1) + '" rx="4" class="chart-bar-fill"/>';
@@ -202,7 +213,7 @@
     }
 
     return (
-      '<svg class="totals-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Total diario de siestas">' +
+      '<svg class="totals-svg" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="' + (isEn() ? 'Daily nap totals' : 'Total diario de siestas') + '">' +
         gridHtml +
         barsHtml +
         avgLine +
@@ -237,6 +248,7 @@
       return Math.max(0, Math.min(totalHeight - 8, mins * pxPerMin));
     }
 
+    var en = isEn();
     var axisHtml = '';
     var gridHtml = '';
     for (var h = minHour; h <= maxHour; h++) {
@@ -248,7 +260,7 @@
         var slotStartMs = dayStartMs + h * 3600000;
         var slotEndMs = slotStartMs + 45 * E.MIN_MS;
         gridHtml += '<div class="scale-hour-line" style="top:' + topPx + 'px"></div>';
-        gridHtml += '<button type="button" class="scale-hour-hit" style="top:' + topPx + 'px;height:' + pxPerHour + 'px" data-action="open-modal-prefill" data-type="nap" data-start="' + slotStartMs + '" data-end="' + slotEndMs + '" aria-label="Registrar siesta a las ' + lbl + '"></button>';
+        gridHtml += '<button type="button" class="scale-hour-hit" style="top:' + topPx + 'px;height:' + pxPerHour + 'px" data-action="open-modal-prefill" data-type="nap" data-start="' + slotStartMs + '" data-end="' + slotEndMs + '" aria-label="' + (en ? 'Log nap at ' : 'Registrar siesta a las ') + lbl + '"></button>';
       }
     }
 
@@ -261,20 +273,20 @@
         var wAct = item.entry ? ('data-action="edit-entry" data-id="' + esc(item.entry.id) + '"') : 'data-action="open-modal" data-type="wake"';
         itemsHtml +=
           '<button type="button" class="scale-pin is-wake" style="top:' + wy.toFixed(1) + 'px" ' + wAct + '>' +
-            '<span class="scale-pin-title">☀️ Despertar' + (item.isEstimated ? ' (est.)' : '') + '</span>' +
+            '<span class="scale-pin-title">' + (en ? '☀️ Wake up' : '☀️ Despertar') + (item.isEstimated ? ' (est.)' : '') + '</span>' +
             '<span class="scale-pin-time">' + E.formatTime(item.timeMs) + '</span>' +
           '</button>';
       } else if (item.kind === 'nap') {
         if (item.status === 'completed') {
           var y1 = yForMs(item.startMs);
           var bh = Math.max(38, item.durationMin * pxPerMin);
-          var qual = item.entry && item.entry.quality;
-          var plc = item.entry && item.entry.place;
+          var qual = item.entry && item.entry.quality ? trTag(item.entry.quality) : '';
+          var plc = item.entry && item.entry.place ? trTag(item.entry.place) : '';
           var tag = qual ? (' · ' + esc(qual)) : (plc ? (' · ' + esc(plc)) : '');
           itemsHtml +=
             '<button type="button" class="scale-block is-completed" style="top:' + y1.toFixed(1) + 'px;height:' + bh.toFixed(1) + 'px" data-action="edit-entry" data-id="' + esc(item.entry.id) + '">' +
               '<div class="scale-block-row">' +
-                '<span class="scale-block-title">💤 Siesta ' + item.index + tag + '</span>' +
+                '<span class="scale-block-title">' + (en ? '💤 Nap ' : '💤 Siesta ') + item.index + tag + '</span>' +
                 '<span class="scale-block-time">' + E.formatTime(item.startMs) + '–' + E.formatTime(item.endMs) + ' · ' + E.formatDuration(item.durationMin) + '</span>' +
               '</div>' +
             '</button>';
@@ -285,7 +297,7 @@
           itemsHtml +=
             '<button type="button" class="scale-block is-active" style="top:' + ay.toFixed(1) + 'px;height:' + ah.toFixed(1) + 'px" data-action="edit-active">' +
               '<div class="scale-block-row">' +
-                '<span class="scale-block-title">💤 Siesta ' + item.index + ' (en curso)</span>' +
+                '<span class="scale-block-title">' + (en ? '💤 Nap ' : '💤 Siesta ') + item.index + (en ? ' (in progress)' : ' (en curso)') + '</span>' +
                 '<span class="scale-block-time">' + E.formatTime(item.startMs) + '–~' + E.formatTime(item.projectedEndMs) + '</span>' +
               '</div>' +
             '</button>';
@@ -297,7 +309,9 @@
 
           var py = yForMs(item.startMs);
           var ph = Math.max(44, item.expectedDurMin * pxPerMin);
-          var pTitle = item.isBridgeNap ? ('⚡ Microsiesta (' + item.index + ')') : ('✨ Siesta ' + item.index + ' est.');
+          var pTitle = item.isBridgeNap
+            ? ((en ? '⚡ Catnap (' : '⚡ Microsiesta (') + item.index + ')')
+            : ((en ? '✨ Nap ' : '✨ Siesta ') + item.index + ' est.');
           itemsHtml +=
             '<button type="button" class="scale-block is-predicted" style="top:' + py.toFixed(1) + 'px;height:' + ph.toFixed(1) + 'px" data-action="open-modal-prefill" data-type="nap" data-start="' + item.startMs + '" data-end="' + item.endMs + '">' +
               '<div class="scale-block-row">' +
@@ -316,7 +330,7 @@
         var bCls = item.status === 'completed' ? 'is-bed-done' : (item.status === 'active' ? 'is-active' : 'is-bed-pred');
         itemsHtml +=
           '<button type="button" class="scale-pin ' + bCls + '" style="top:' + by.toFixed(1) + 'px" ' + bAct + '>' +
-            '<span class="scale-pin-title">🌙 ' + (item.status === 'predicted' ? 'Dormir est.' : 'Dormir noche') + '</span>' +
+            '<span class="scale-pin-title">' + (item.status === 'predicted' ? (en ? '🌙 Bedtime est.' : '🌙 Dormir est.') : (en ? '🌙 Bedtime' : '🌙 Dormir noche')) + '</span>' +
             '<span class="scale-pin-time">' + E.formatTime(item.startMs) + '</span>' +
           '</button>';
       }
@@ -329,7 +343,7 @@
         var ny = (nowMins - minHour * 60) * pxPerMin;
         nowLineHtml =
           '<div class="scale-now-line" style="top:' + ny.toFixed(1) + 'px" data-live-now-line="1" data-day-start-ms="' + dayStartMs + '" data-min-hour="' + minHour + '" data-px-per-min="' + pxPerMin + '">' +
-            '<span class="scale-now-badge">Ahora · ' + E.formatTime(now) + '</span>' +
+            '<span class="scale-now-badge">' + (en ? 'Now · ' : 'Ahora · ') + E.formatTime(now) + '</span>' +
           '</div>';
       }
     }

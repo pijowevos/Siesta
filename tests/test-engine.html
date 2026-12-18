@@ -16,6 +16,7 @@
   <script src="../js/sqlite-reader.js"></script>
   <script src="../js/importer.js"></script>
   <script src="../js/i18n.js"></script>
+  <script src="../js/charts.js"></script>
 </head>
 <body>
   <h1>Siesta — Suite de verificación</h1>
@@ -843,6 +844,21 @@
       window.SiestaI18n.setLang('en');
       var enGuideOk = window.SiestaI18n.t('guide_header') === 'Siesta Quick Guide' && window.SiestaI18n.t('guide_done') === 'Got it, let’s go!';
       assert(esGuideOk && enGuideOk, 'SiestaI18n resolves quick guide strings in both ES and EN');
+
+      // 28. Full ES/EN coverage (engine, charts, translateTag) & Native FCM sync API
+      window.SiestaI18n.setLang('en');
+      assert(window.SiestaI18n.translateTag('Cuna') === 'Crib' && window.SiestaI18n.translateTag('Tranquila') === 'Calm', 'SiestaI18n.translateTag maps place and quality to English');
+      assert(E.formatCountdown(15) === 'in 15m' && E.formatDateLabelEs(dayKey, dayKey) === 'Today', 'SiestaEngine formats countdown and date labels in English');
+      S.resetAll();
+      S.updateProfile({ name: 'Leo', birthDate: birth6m });
+      S.addEntry({ type: 'wake', startMs: E.timeStringToMs(dayKey, '07:00') });
+      var schedEn = E.predictDaySchedule(dayKey, S.load(), E.timeStringToMs(dayKey, '08:00'));
+      assert(schedEn.nextEvent && schedEn.nextEvent.label === 'Nap 1' && schedEn.nextEvent.breakdown[0].label === 'Age baseline', 'SiestaEngine localizes predicted schedule labels and breakdown in English');
+      var svgEn = window.SiestaCharts.renderProportionalDay(schedEn, E.timeStringToMs(dayKey, '08:00'));
+      assert(svgEn.indexOf('Wake up') !== -1 && svgEn.indexOf('Bedtime est.') !== -1 && svgEn.indexOf('Now · ') !== -1, 'SiestaCharts renders proportional timeline cleanly in English');
+      assert(typeof SY.registerNativeFcmToken === 'function' && typeof SY.unregisterNativeFcmToken === 'function', 'SiestaSync exposes registerNativeFcmToken and unregisterNativeFcmToken');
+      window.SiestaI18n.setLang('es');
+      assert(window.SiestaI18n.translateTag('Cuna') === 'Cuna' && E.formatDateLabelEs(dayKey, dayKey) === 'Hoy', 'SiestaI18n restores Spanish engine/tag output');
 
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;

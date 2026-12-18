@@ -35,6 +35,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Decode optional Firebase google-services.json
+        env:
+          GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GS_B64" ]; then
+            echo "$GS_B64" | base64 --decode > android/app/google-services.json
+          fi
+
       - name: Build Debug APK
         run: gradle -p android assembleDebug
 

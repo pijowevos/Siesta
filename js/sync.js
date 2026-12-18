@@ -800,11 +800,63 @@
     });
   }
 
-  function refreshPushRegistration() {
+  function registerNativeFcmToken(token) {
     var S = global.SiestaStore;
-    if (!S || !isPushSupported()) return Promise.resolve(false);
+    if (!S || !token || String(token).length < 20) return Promise.resolve(false);
     var syncCfg = S.load().sync;
     if (!isConfigured(syncCfg)) return Promise.resolve(false);
+    var cleanTok = String(token).trim();
+    var headers = buildHeaders(syncCfg);
+    headers['Prefer'] = 'resolution=merge-duplicates,return=minimal';
+    return fetch(syncCfg.supabaseUrl + '/rest/v1/' + PUSH_TABLE_NAME + '?on_conflict=family_code,endpoint', {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({
+        family_code: syncCfg.familyCode,
+        device_id: getDeviceId(),
+        endpoint: 'fcm:' + cleanTok,
+        subscription: { type: 'fcm', token: cleanTok, platform: 'android' },
+        updated_at: new Date().toISOString()
+      })
+    }).then(function (res) {
+      return res.ok;
+    }).catch(function () {
+      return false;
+    });
+  }
+
+  function unregisterNativeFcmToken(token) {
+    var S = global.SiestaStore;
+    var syncCfg = S ? S.load().sync : null;
+    if (!isConfigured(syncCfg) || !token) return Promise.resolve(false);
+    var delUrl = syncCfg.supabaseUrl + '/rest/v1/' + PUSH_TABLE_NAME +
+      '?family_code=eq.' + encodeURIComponent(syncCfg.familyCode) +
+      '&endpoint=eq.' + encodeURIComponent('fcm:' + String(token).trim());
+    return fetch(delUrl, {
+      method: 'DELETE',
+      headers: buildHeaders(syncCfg)
+    }).then(function (res) {
+      return res.ok;
+    }).catch(function () {
+      return false;
+    });
+  }
+
+  function refreshPushRegistration() {
+    var S = global.SiestaStore;
+    if (!S) return Promise.resolve(false);
+    var syncCfg = S.load().sync;
+    if (!isConfigured(syncCfg)) return Promise.resolve(false);
+
+    if (global.SiestaNative && typeof global.SiestaNative.getFcmToken === 'function') {
+      try {
+        var fcmTok = String(global.SiestaNative.getFcmToken() || '').trim();
+        if (fcmTok.length >= 20) return registerNativeFcmToken(fcmTok);
+      } catch (e) {}
+      return Promise.resolve(false);
+    }
+
+    if (!isPushSupported()) return Promise.resolve(false);
     return getPushSubscription().then(function (sub) {
       if (!sub) return false;
       var subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
@@ -853,6 +905,8 @@
     subscribePush: subscribePush,
     unsubscribePush: unsubscribePush,
     notifyPartnerPush: notifyPartnerPush,
+    registerNativeFcmToken: registerNativeFcmToken,
+    unregisterNativeFcmToken: unregisterNativeFcmToken,
     refreshPushRegistration: refreshPushRegistration,
     deleteCloudData: deleteCloudData
   };

@@ -4,6 +4,10 @@
   var MIN_MS = 60000;
   var DAY_MS = 86400000;
 
+  function isEn() {
+    return Boolean(global.SiestaI18n && typeof global.SiestaI18n.getLang === 'function' && global.SiestaI18n.getLang() === 'en');
+  }
+
   // Pediatric sleep milestones: [ageDays, recommendedNaps, totalWakeMin, totalDaySleepMin, nightSleepMin, sweetSpotSpreadMin]
   var MILESTONES = [
     [0,    5, 440, 360, 640, 10],
@@ -85,9 +89,10 @@
 
   function formatCountdown(minutes) {
     var rounded = Math.round(minutes);
-    if (rounded === 0) return 'ahora';
-    if (rounded > 0) return 'en ' + formatDuration(rounded);
-    return 'hace ' + formatDuration(Math.abs(rounded));
+    var en = isEn();
+    if (rounded === 0) return en ? 'now' : 'ahora';
+    if (rounded > 0) return (en ? 'in ' : 'en ') + formatDuration(rounded);
+    return en ? (formatDuration(Math.abs(rounded)) + ' ago') : ('hace ' + formatDuration(Math.abs(rounded)));
   }
 
   function formatTimerHMS(totalSeconds) {
@@ -100,12 +105,13 @@
   }
 
   function formatDateLabelEs(dayKey, todayKey) {
-    if (dayKey === todayKey) return 'Hoy';
-    if (dayKey === addDaysToKey(todayKey, -1)) return 'Ayer';
-    if (dayKey === addDaysToKey(todayKey, 1)) return 'Mañana';
+    var en = isEn();
+    if (dayKey === todayKey) return en ? 'Today' : 'Hoy';
+    if (dayKey === addDaysToKey(todayKey, -1)) return en ? 'Yesterday' : 'Ayer';
+    if (dayKey === addDaysToKey(todayKey, 1)) return en ? 'Tomorrow' : 'Mañana';
     var d = parseLocalDateKey(dayKey);
-    var days = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
-    var months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+    var days = en ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    var months = en ? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] : ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
     return days[d.getDay()] + ' ' + d.getDate() + ' ' + months[d.getMonth()];
   }
 
@@ -120,11 +126,12 @@
 
   function formatAgeEs(birthDateStr, refDate) {
     if (!birthDateStr) return '';
+    var en = isEn();
     var days = getAgeInDays(birthDateStr, refDate);
     if (days < 28) {
       var weeks = Math.floor(days / 7);
-      if (weeks === 0) return days + (days === 1 ? ' día' : ' días');
-      return weeks + (weeks === 1 ? ' semana' : ' semanas');
+      if (weeks === 0) return days + (en ? (days === 1 ? ' day' : ' days') : (days === 1 ? ' día' : ' días'));
+      return weeks + (en ? (weeks === 1 ? ' week' : ' weeks') : (weeks === 1 ? ' semana' : ' semanas'));
     }
     var birth = parseLocalDateKey(birthDateStr);
     var ref = refDate ? (refDate instanceof Date ? new Date(refDate.getTime()) : new Date(refDate)) : new Date();
@@ -134,21 +141,23 @@
 
     if (months < 2) {
       var w = Math.floor(days / 7);
-      return w + ' semanas';
+      return w + (en ? ' weeks' : ' semanas');
     }
     if (months < 12) {
       var approxAnchor = new Date(birth.getFullYear(), birth.getMonth() + months, birth.getDate());
       var remDays = Math.max(0, Math.round((ref.getTime() - approxAnchor.getTime()) / DAY_MS));
       var remWeeks = Math.floor(remDays / 7);
       if (remWeeks >= 1 && remWeeks <= 3) {
-        return months + ' meses y ' + remWeeks + (remWeeks === 1 ? ' sem' : ' sem');
+        return en ? (months + 'm ' + remWeeks + 'w') : (months + ' meses y ' + remWeeks + ' sem');
       }
-      return months + ' meses';
+      return months + (en ? ' months' : ' meses');
     }
     var years = Math.floor(months / 12);
     var remMonths = months % 12;
-    if (remMonths === 0) return years + (years === 1 ? ' año' : ' años');
-    return years + (years === 1 ? ' año y ' : ' años y ') + remMonths + (remMonths === 1 ? ' mes' : ' meses');
+    if (remMonths === 0) return years + (en ? (years === 1 ? ' yr' : ' yrs') : (years === 1 ? ' año' : ' años'));
+    return en
+      ? (years + 'y ' + remMonths + 'm')
+      : (years + (years === 1 ? ' año y ' : ' años y ') + remMonths + (remMonths === 1 ? ' mes' : ' meses'));
   }
 
   /**
@@ -333,9 +342,10 @@
   }
 
   function buildWWBreakdown(ageBaseWW, learnedDelta, offsetMin, extras) {
-    var rows = [{ label: 'Referencia por edad', min: ageBaseWW, isBase: true }];
-    if (learnedDelta) rows.push({ label: 'Aprendido de su historial', min: learnedDelta });
-    if (offsetMin) rows.push({ label: 'Calibración manual', min: offsetMin });
+    var en = isEn();
+    var rows = [{ label: en ? 'Age baseline' : 'Referencia por edad', min: ageBaseWW, isBase: true }];
+    if (learnedDelta) rows.push({ label: en ? 'Learned from history' : 'Aprendido de su historial', min: learnedDelta });
+    if (offsetMin) rows.push({ label: en ? 'Manual calibration' : 'Calibración manual', min: offsetMin });
     for (var i = 0; i < extras.length; i++) {
       if (extras[i] && extras[i].min) {
         rows.push({ label: extras[i].label, min: extras[i].min });
@@ -555,15 +565,16 @@
     if (prevNapDurMin === null || prevNapDurMin === undefined) {
       return { adjMin: 0, reason: null };
     }
+    var en = isEn();
     if (prevNapDurMin < 38) {
       var shorten = Math.round(Math.min(25, Math.min(baseWW * 0.25, (42 - prevNapDurMin) * 0.65)));
       if (shorten >= 4) {
-        return { adjMin: -shorten, reason: 'Siesta corta' };
+        return { adjMin: -shorten, reason: en ? 'Short nap' : 'Siesta corta' };
       }
     } else if (prevNapDurMin > 100) {
       var lengthen = Math.round(Math.min(20, Math.min(baseWW * 0.15, (prevNapDurMin - 95) * 0.25)));
       if (lengthen >= 4) {
-        return { adjMin: lengthen, reason: 'Siesta larga' };
+        return { adjMin: lengthen, reason: en ? 'Long nap' : 'Siesta larga' };
       }
     }
     return { adjMin: 0, reason: null };
@@ -660,6 +671,7 @@
     var predictedNapTotalMin = 0;
     var completedWakeMin = 0;
     var expectedPriorWakeMin = 0;
+    var en = isEn();
 
     var totalSlots = Math.max(targetNaps, completedNaps.length + (activeNapForDay ? 1 : 0));
 
@@ -674,26 +686,29 @@
         napExtras.push({ label: adjInfo.reason, min: adjInfo.adjMin });
       }
       if (i === 0 && madrugonStretch > 0) {
-        adjInfo = { adjMin: adjInfo.adjMin + madrugonStretch, reason: 'Protección madrugón' };
-        napExtras.push({ label: 'Protección madrugón', min: madrugonStretch });
+        var earlyLbl = en ? 'Early wake protection' : 'Protección madrugón';
+        adjInfo = { adjMin: adjInfo.adjMin + madrugonStretch, reason: earlyLbl };
+        napExtras.push({ label: earlyLbl, min: madrugonStretch });
       }
       if (i === 0 && roughNightAdj < 0) {
+        var roughLbl = en ? 'Rough night' : 'Noche movida';
         adjInfo = {
           adjMin: adjInfo.adjMin + roughNightAdj,
-          reason: adjInfo.reason ? (adjInfo.reason + ' · Noche movida') : 'Noche movida'
+          reason: adjInfo.reason ? (adjInfo.reason + ' · ' + roughLbl) : roughLbl
         };
-        napExtras.push({ label: 'Noche movida', min: roughNightAdj });
+        napExtras.push({ label: roughLbl, min: roughNightAdj });
       }
 
       var deficitSoFar = completedNaps.length >= 2 ? (expectedCompletedNapMin - completedNapTotalMin) : 0;
       if (i >= completedNaps.length && deficitSoFar >= 35) {
         var debtAdj = -Math.round(Math.min(20, (deficitSoFar - 25) * 0.35));
         if (debtAdj <= -4) {
+          var debtLbl = en ? 'Sleep debt today' : 'Deuda de sueño hoy';
           adjInfo = {
             adjMin: adjInfo.adjMin + debtAdj,
-            reason: adjInfo.reason ? (adjInfo.reason + ' · Deuda de sueño hoy') : 'Deuda de sueño hoy'
+            reason: adjInfo.reason ? (adjInfo.reason + ' · ' + debtLbl) : debtLbl
           };
-          napExtras.push({ label: 'Deuda de sueño hoy', min: debtAdj });
+          napExtras.push({ label: debtLbl, min: debtAdj });
         }
       }
 
@@ -773,7 +788,7 @@
           idealStartMs += simStartOff * MIN_MS;
           usedDur = clamp(usedDur + simDurOff, 15, 160);
           if (simStartOff !== 0) {
-            napExtras.push({ label: 'Simulación inicio', min: simStartOff });
+            napExtras.push({ label: en ? 'Start simulation' : 'Simulación inicio', min: simStartOff });
           }
         }
 
@@ -827,7 +842,7 @@
           wakeWindowMin: Math.round((bridgeStartMs - prevWakeMs) / MIN_MS),
           baseWakeWindowMin: lastWWForDebt,
           adjustmentMin: -Math.round(lastWWForDebt * 0.20),
-          adjustmentReason: 'Deuda de sueño hoy',
+          adjustmentReason: en ? 'Sleep debt today' : 'Deuda de sueño hoy',
           isBridgeNap: true
         };
         timeline.push(bridgeItem);
@@ -853,22 +868,24 @@
     if (sleepDeficitMin >= 35) {
       var bedDebtAdj = -Math.round(Math.min(20, (sleepDeficitMin - 25) * 0.35));
       if (bedDebtAdj <= -4) {
+        var bedDebtLbl = en ? 'Sleep debt today' : 'Deuda de sueño hoy';
         bedAdj = {
           adjMin: bedAdj.adjMin + bedDebtAdj,
-          reason: bedAdj.reason ? (bedAdj.reason + ' · Deuda de sueño hoy') : 'Deuda de sueño hoy'
+          reason: bedAdj.reason ? (bedAdj.reason + ' · ' + bedDebtLbl) : bedDebtLbl
         };
-        bedExtras.push({ label: 'Deuda de sueño hoy', min: bedDebtAdj });
+        bedExtras.push({ label: bedDebtLbl, min: bedDebtAdj });
       }
     }
     var wakeExcessMin = completedNaps.length >= 1 ? (completedWakeMin - expectedPriorWakeMin) : 0;
     if (wakeExcessMin >= 20) {
       var wakePressureAdj = -Math.round(Math.min(35, (wakeExcessMin - 10) * 0.45));
       if (wakePressureAdj <= -4) {
+        var wakeAccLbl = en ? 'Accumulated wake today' : 'Vigilia acumulada hoy';
         bedAdj = {
           adjMin: bedAdj.adjMin + wakePressureAdj,
-          reason: bedAdj.reason ? (bedAdj.reason + ' · Vigilia acumulada hoy') : 'Vigilia acumulada hoy'
+          reason: bedAdj.reason ? (bedAdj.reason + ' · ' + wakeAccLbl) : wakeAccLbl
         };
-        bedExtras.push({ label: 'Vigilia acumulada hoy', min: wakePressureAdj });
+        bedExtras.push({ label: wakeAccLbl, min: wakePressureAdj });
       }
     }
     var minSafeBedWW = Math.max(45, Math.round(baseBedWW * 0.72));
@@ -885,7 +902,7 @@
     var predictedBedMs = Math.max(minBedMs, rawBedMs + circadianNudgeMin * MIN_MS);
     var actualBedNudge = Math.round((predictedBedMs - rawBedMs) / MIN_MS);
     if (actualBedNudge) {
-      bedExtras.push({ label: 'Ajuste circadiano', min: actualBedNudge });
+      bedExtras.push({ label: en ? 'Circadian nudge' : 'Ajuste circadiano', min: actualBedNudge });
     }
 
     var bedItem;
@@ -936,7 +953,7 @@
       progressPct = clamp((elapsedMin / Math.max(15, activeNapItem.expectedDurMin)) * 100, 0, 100);
       nextEvent = {
         kind: 'wake_from_nap',
-        label: 'Despertar estimado',
+        label: en ? 'Estimated wake' : 'Despertar estimado',
         idealMs: activeNapItem.projectedEndMs,
         windowStartMs: activeNapItem.projectedEndMs - 10 * MIN_MS,
         windowEndMs: activeNapItem.projectedEndMs + 10 * MIN_MS,
@@ -952,7 +969,7 @@
       progressPct = clamp((elapsedMin / Math.max(60, learned.baseline.nightSleepMin)) * 100, 0, 100);
       nextEvent = {
         kind: 'wake_morning',
-        label: 'Sueño nocturno en curso',
+        label: en ? 'Night sleep in progress' : 'Sueño nocturno en curso',
         idealMs: nightAct.startMs + learned.baseline.nightSleepMin * MIN_MS,
         countdownMin: (nightAct.startMs + learned.baseline.nightSleepMin * MIN_MS - now) / MIN_MS,
         adjustmentMin: 0,
@@ -978,7 +995,9 @@
       nextEvent = {
         kind: 'nap',
         index: nextPredictedNap.index,
-        label: nextPredictedNap.isBridgeNap ? 'Microsiesta puente' : ('Siesta ' + nextPredictedNap.index),
+        label: nextPredictedNap.isBridgeNap
+          ? (en ? 'Bridge catnap' : 'Microsiesta puente')
+          : ((en ? 'Nap ' : 'Siesta ') + nextPredictedNap.index),
         idealMs: nextPredictedNap.startMs,
         windowStartMs: nextPredictedNap.windowStartMs,
         windowEndMs: nextPredictedNap.windowEndMs,
@@ -1005,7 +1024,7 @@
 
       nextEvent = {
         kind: 'bedtime',
-        label: 'Hora de dormir',
+        label: en ? 'Bedtime' : 'Hora de dormir',
         idealMs: bedItem.startMs,
         windowStartMs: bedItem.windowStartMs,
         windowEndMs: bedItem.windowEndMs,
@@ -1100,8 +1119,9 @@
         totalNapMin += dayNapSum;
       }
 
-      var shortLabels = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
-      var label = offset === 0 ? 'Hoy' : (shortLabels[dObj.getDay()] + ' ' + dObj.getDate());
+      var en = isEn();
+      var shortLabels = en ? ['S', 'M', 'T', 'W', 'T', 'F', 'S'] : ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
+      var label = offset === 0 ? (en ? 'Today' : 'Hoy') : (shortLabels[dObj.getDay()] + ' ' + dObj.getDate());
 
       dayRows.push({
         dayKey: dk,
@@ -1200,17 +1220,22 @@
     }
 
     var reasons = [];
+    var en = isEn();
     if (wwSamples.length >= 5) {
       var wwSum = 0;
       for (var s = 0; s < wwSamples.length; s++) wwSum += wwSamples[s];
       var avgWW = wwSum / wwSamples.length;
       if (avgWW >= baseMeanWW * 1.12) {
-        reasons.push('Sus ventanas medias (' + formatDuration(avgWW) + ') superan un ' + Math.round(((avgWW / baseMeanWW) - 1) * 100) + '% la referencia de ' + fromNaps + ' siestas.');
+        reasons.push(en
+          ? ('Average wake windows (' + formatDuration(avgWW) + ') exceed the ' + fromNaps + '-nap reference by ' + Math.round(((avgWW / baseMeanWW) - 1) * 100) + '%.')
+          : ('Sus ventanas medias (' + formatDuration(avgWW) + ') superan un ' + Math.round(((avgWW / baseMeanWW) - 1) * 100) + '% la referencia de ' + fromNaps + ' siestas.'));
       }
     }
 
     if (fewerNapDays >= 3) {
-      reasons.push(fewerNapDays + ' de los últimos 7 días ya hizo ' + toNaps + ' siestas de forma natural.');
+      reasons.push(en
+        ? (fewerNapDays + ' of the last 7 days already naturally settled at ' + toNaps + ' naps.')
+        : (fewerNapDays + ' de los últimos 7 días ya hizo ' + toNaps + ' siestas de forma natural.'));
     }
 
     var hasShortLast = false;
@@ -1227,8 +1252,8 @@
     }
     if (hasShortLast || hasLateBed) {
       reasons.push(hasShortLast
-        ? 'La última siesta se está acortando (<32m) o cuesta conciliarla.'
-        : 'La hora de dormir se está retrasando más de 20m respecto al objetivo.');
+        ? (en ? 'The last nap is getting shorter (<32m) or harder to settle for.' : 'La última siesta se está acortando (<32m) o cuesta conciliarla.')
+        : (en ? 'Bedtime has shifted more than 20m past the target.' : 'La hora de dormir se está retrasando más de 20m respecto al objetivo.'));
     }
 
     var isTransition = reasons.length >= 2 || (fewerNapDays >= 4 && reasons.length >= 1);
@@ -1339,33 +1364,42 @@
     var now = nowMs || Date.now();
     var ageDays = getAgeInDays(birthDateStr, now);
     var cards = [];
+    var en = isEn();
 
     if (ageDays >= 105 && ageDays <= 140) {
       cards.push({
         icon: '🌱',
-        title: 'Maduración del sueño (4 meses)',
-        body: 'Los ciclos pasan a fases de ~35–45 min. Es habitual ver siestas cortas temporales; prioriza ventanas suaves y luz tenue.',
+        title: en ? 'Sleep maturation (4 months)' : 'Maduración del sueño (4 meses)',
+        body: en
+          ? 'Sleep cycles shift to ~35–45 min phases. Temporary short naps are normal; prioritize calm wind-downs and dim light.'
+          : 'Los ciclos pasan a fases de ~35–45 min. Es habitual ver siestas cortas temporales; prioriza ventanas suaves y luz tenue.',
         tone: 'info'
       });
     } else if (ageDays >= 225 && ageDays <= 275) {
       cards.push({
         icon: '🌱',
-        title: 'Etapa de 8–9 meses',
-        body: 'La ansiedad por separación y el gateo suelen mover horarios o despertar en la madrugada. La transición 3 → 2 siestas se consolida aquí.',
+        title: en ? '8–9 month milestone' : 'Etapa de 8–9 meses',
+        body: en
+          ? 'Separation anxiety and crawling can temporarily shift naps or early wakes. The 3 → 2 nap transition stabilizes around now.'
+          : 'La ansiedad por separación y el gateo suelen mover horarios o despertar en la madrugada. La transición 3 → 2 siestas se consolida aquí.',
         tone: 'info'
       });
     } else if (ageDays >= 345 && ageDays <= 410) {
       cards.push({
         icon: '🌱',
-        title: 'Etapa de los 12 meses',
-        body: 'Muchos bebés rechazan puntualmente una siesta durante unos días sin estar aún listos para pasar a 1 sola. Mantén 2 siestas salvo señal clara 7+ días.',
+        title: en ? '12 month stage' : 'Etapa de los 12 meses',
+        body: en
+          ? 'Many babies resist a nap for a few days without being ready for 1 nap yet. Keep 2 naps unless signals persist 7+ days.'
+          : 'Muchos bebés rechazan puntualmente una siesta durante unos días sin estar aún listos para pasar a 1 sola. Mantén 2 siestas salvo señal clara 7+ días.',
         tone: 'info'
       });
     } else if (ageDays >= 510 && ageDays <= 580) {
       cards.push({
         icon: '🌱',
-        title: 'Etapa de los 18 meses',
-        body: 'Mayor autonomía y lengua en explosión: puede resistirse al acostar aunque siga necesitando su siesta de mediodía (~1h 30m).',
+        title: en ? '18 month stage' : 'Etapa de los 18 meses',
+        body: en
+          ? 'Growing independence and language bursts can trigger bedtime resistance, even though they still need a ~1h 30m midday nap.'
+          : 'Mayor autonomía y lengua en explosión: puede resistirse al acostar aunque siga necesitando su siesta de mediodía (~1h 30m).',
         tone: 'info'
       });
     }
@@ -1401,22 +1435,28 @@
     if (ageDays >= 150 && slice4.length >= 3 && lastFourShort >= 3) {
       cards.push({
         icon: '⚡',
-        title: 'Racha de siestas cortas',
-        body: 'Lleváis ' + lastFourShort + ' de las últimas ' + slice4.length + ' siestas por debajo de 38 min. Prueba ajustar ±10m en Calibración rápida para dar con su punto.',
+        title: en ? 'Short nap streak' : 'Racha de siestas cortas',
+        body: en
+          ? (lastFourShort + ' of the last ' + slice4.length + ' naps were under 38 min. Try adjusting ±10m in Quick calibration to find their sweet spot.')
+          : ('Lleváis ' + lastFourShort + ' de las últimas ' + slice4.length + ' siestas por debajo de 38 min. Prueba ajustar ±10m en Calibración rápida para dar con su punto.'),
         tone: 'warn'
       });
     } else if (recentRoughNights >= 2) {
       cards.push({
         icon: '🌙',
-        title: 'Varias noches movidas seguidas',
-        body: 'Al acumular desvelos nocturnos, el algoritmo acorta suavemente su 1ª ventana para evitar sobrecansancio matutino.',
+        title: en ? 'Multiple restless nights' : 'Varias noches movidas seguidas',
+        body: en
+          ? 'After fragmented nights, the engine gently shortens the first wake window to prevent morning overtiredness.'
+          : 'Al acumular desvelos nocturnos, el algoritmo acorta suavemente su 1ª ventana para evitar sobrecansancio matutino.',
         tone: 'warn'
       });
     } else if (recentCalmNaps >= 4) {
       cards.push({
         icon: '✨',
-        title: 'Ritmo muy estable esta semana',
-        body: recentCalmNaps + ' siestas consolidadas o tranquilas en los últimos días. Las ventanas actuales encajan muy bien con su ritmo.',
+        title: en ? 'Steady rhythm this week' : 'Ritmo muy estable esta semana',
+        body: en
+          ? (recentCalmNaps + ' calm or consolidated naps in recent days. Current wake windows fit their rhythm well.')
+          : (recentCalmNaps + ' siestas consolidadas o tranquilas en los últimos días. Las ventanas actuales encajan muy bien con su ritmo.'),
         tone: 'good'
       });
     }

@@ -31,6 +31,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,23 +83,58 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isEnglish(): Boolean {
+        val saved = getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(SleepActionReceiver.KEY_LANG, "")
+        return when (saved) {
+            "en" -> true
+            "es" -> false
+            else -> Locale.getDefault().language == "en"
+        }
+    }
+
+    private fun refreshFcmToken() {
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) return
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { tok ->
+                if (!tok.isNullOrBlank()) {
+                    getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(SiestaFirebaseMessagingService.KEY_FCM_TOKEN, tok)
+                        .apply()
+                    if (::webView.isInitialized) {
+                        val quoted = JSONObject.quote(tok)
+                        webView.post {
+                            webView.evaluateJavascript(
+                                "window.SiestaApp && window.SiestaApp.onNativeFcmToken && window.SiestaApp.onNativeFcmToken($quoted)",
+                                null
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val isEn = isEnglish()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val liveChannel = NotificationChannel(
                 CHANNEL_LIVE,
-                "Siesta en curso",
+                if (isEn) "Sleep in progress" else "Siesta en curso",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Muestra el cronómetro en vivo mientras el bebé duerme"
+                description = if (isEn) "Shows the live timer while your baby sleeps" else "Muestra el cronómetro en vivo mientras el bebé duerme"
                 setShowBadge(false)
             }
             val eventChannel = NotificationChannel(
                 CHANNEL_EVENTS,
-                "Avisos de siesta",
+                if (isEn) "Sleep alerts" else "Avisos de siesta",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Avisos cuando se inicia o termina una siesta o se acerca el SweetSpot"
+                description = if (isEn) "Alerts when a nap starts or ends, or SweetSpot approaches" else "Avisos cuando se inicia o termina una siesta o se acerca el SweetSpot"
             }
             nm.createNotificationChannel(liveChannel)
             nm.createNotificationChannel(eventChannel)
@@ -169,20 +207,60 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setLanguage(lang: String) {
+            val clean = if (lang == "en") "en" else "es"
+            getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SleepActionReceiver.KEY_LANG, clean)
+                .apply()
+            createNotificationChannels()
+        }
+
+        @JavascriptInterface
+        fun isFcmConfigured(): Boolean {
+            return try {
+                FirebaseApp.getApps(this@MainActivity).isNotEmpty()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun getFcmToken(): String {
+            val cached = getSharedPreferences(SleepActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(SiestaFirebaseMessagingService.KEY_FCM_TOKEN, "") ?: ""
+            if (cached.isBlank() && isFcmConfigured()) {
+                runOnUiThread { refreshFcmToken() }
+            }
+            return cached
+        }
+
+        @JavascriptInterface
         fun setActiveSleep(type: String, startMs: Long, babyName: String) {
             if (!hasPostNotificationPermission()) return
+            val isEn = isEnglish()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val who = babyName.trim()
             val title = if (type == "night") {
-                if (who.isNotEmpty()) "🌙 Noche de $who en curso" else "🌙 Sueño nocturno en curso"
+                if (isEn) {
+                    if (who.isNotEmpty()) "🌙 $who's night sleep" else "🌙 Night sleep in progress"
+                } else {
+                    if (who.isNotEmpty()) "🌙 Noche de $who en curso" else "🌙 Sueño nocturno en curso"
+                }
             } else {
-                if (who.isNotEmpty()) "💤 Siesta de $who en curso" else "💤 Siesta en curso"
+                if (isEn) {
+                    if (who.isNotEmpty()) "💤 $who's nap in progress" else "💤 Nap in progress"
+                } else {
+                    if (who.isNotEmpty()) "💤 Siesta de $who en curso" else "💤 Siesta en curso"
+                }
             }
             val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(startMs))
+            val startedText = if (isEn) "Started at $timeStr" else "Inicio a las $timeStr"
+            val wakeActionText = if (isEn) "☀️ Woke up" else "☀️ Despertó"
             val builder = NotificationCompat.Builder(this@MainActivity, CHANNEL_LIVE)
                 .setSmallIcon(R.drawable.ic_stat_siesta)
                 .setContentTitle(title)
-                .setContentText("Inicio a las $timeStr")
+                .setContentText(startedText)
                 .setWhen(startMs)
                 .setShowWhen(true)
                 .setUsesChronometer(true)
@@ -191,7 +269,7 @@ class MainActivity : AppCompatActivity() {
                 .setSilent(true)
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setContentIntent(buildContentIntent())
-                .addAction(0, "☀️ Despertó", buildStopSleepPendingIntent())
+                .addAction(0, wakeActionText, buildStopSleepPendingIntent())
 
             try {
                 nm.notify(NOTIF_LIVE_ID, builder.build())
@@ -298,6 +376,7 @@ class MainActivity : AppCompatActivity() {
 
         createNotificationChannels()
         ensureNotificationPermission()
+        refreshFcmToken()
 
         webView = WebView(this).apply {
             setBackgroundColor(0xFF0D1221.toInt())
