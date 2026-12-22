@@ -360,7 +360,11 @@
       toast_code_min: 'Introduce un código de familia (mínimo 6 caracteres)',
       toast_connected: '¡Conectado! Datos de {name} cargados',
       toast_code_not_found: 'No encontramos ningún bebé con ese código. Revisa si está bien escrito.',
-      toast_conn_err: 'Error al conectar. Revisa tu conexión a internet.'
+      toast_conn_err: 'Error al conectar. Revisa tu conexión a internet.',
+      past_day_viewing: '📅 Viendo {day}',
+      go_today_btn: 'Ir a Hoy',
+      view_live_timer_btn: '⏱️ Ver cronómetro activo',
+      stale_night_hint: '☀️ ¿Se olvidó parar la noche al despertar? Pulsa «Despertó» o «Cancelar» para iniciar siestas.'
     },
     en: {
       nav_today: 'Today',
@@ -718,7 +722,11 @@
       toast_code_min: 'Enter a family code (min 6 characters)',
       toast_connected: 'Connected! {name}’s data loaded',
       toast_code_not_found: 'No baby found for that code. Check spelling.',
-      toast_conn_err: 'Connection error. Check your internet connection.'
+      toast_conn_err: 'Connection error. Check your internet connection.',
+      past_day_viewing: '📅 Viewing {day}',
+      go_today_btn: 'Go to Today',
+      view_live_timer_btn: '⏱️ View active timer',
+      stale_night_hint: '☀️ Forgot to stop night sleep? Tap «Woke up» or «Cancel» to start naps.'
     }
   };
 

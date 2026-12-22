@@ -30,6 +30,7 @@
   var ui = {
     tab: 'hoy', // 'hoy' | 'resumen' | 'ajustes'
     selectedDayKey: E.toLocalDateKey(Date.now()),
+    lastTodayKey: E.toLocalDateKey(Date.now()),
     statsDays: 7,
     modal: null,
     toast: null,
@@ -50,6 +51,19 @@
 
   var currentSchedule = null;
   var lastScheduledReminderKey = '';
+
+  function syncTodayRollover() {
+    var nowKey = E.toLocalDateKey(Date.now());
+    if (nowKey !== ui.lastTodayKey) {
+      if (ui.selectedDayKey === ui.lastTodayKey) {
+        ui.selectedDayKey = nowKey;
+        ui.sim = { open: false, startOffsetMin: 0, durOffsetMin: 0 };
+      }
+      ui.lastTodayKey = nowKey;
+      return true;
+    }
+    return false;
+  }
 
   function isEditingText() {
     var el = document.activeElement;
@@ -385,7 +399,23 @@
   }
 
   function renderHeroCard(state, schedule) {
-    if (!schedule.isToday) return '';
+    if (!schedule.isToday) {
+      var todayStr = E.formatDateLabelEs(schedule.dayKey, E.toLocalDateKey(Date.now()));
+      var rightBtn = state.activeSession
+        ? '<button type="button" class="btn-block primary" data-action="go-today">' + esc(tr('view_live_timer_btn')) + '</button>'
+        : '<button type="button" class="btn-block primary" data-action="start-nap">' + esc(tr('start_nap')) + '</button>';
+      return (
+        '<section class="wake-banner">' +
+          '<div class="wake-banner-top">' +
+            '<span>' + esc(tr('past_day_viewing', { day: todayStr })) + '</span>' +
+          '</div>' +
+          '<div class="row-2">' +
+            '<button type="button" class="btn-block" data-action="go-today">' + esc(tr('go_today_btn')) + '</button>' +
+            rightBtn +
+          '</div>' +
+        '</section>'
+      );
+    }
     var now = Date.now();
     var mode = schedule.mode;
     var active = state.activeSession;
@@ -425,7 +455,9 @@
           '</div>';
       }
 
+      var isStaleNight = isNight && (schedule.elapsedMin >= 720 || (new Date(now).getHours() >= 10 && schedule.elapsedMin >= 540));
       primaryBtnHtml =
+        (isStaleNight ? '<div class="routine-cue" style="margin-bottom:8px">' + esc(tr('stale_night_hint')) + '</div>' : '') +
         '<button type="button" class="primary-cta is-stop" data-action="stop-active">' +
           esc(isNight ? tr('stop_night') : tr('stop_nap')) +
         '</button>';
@@ -460,7 +492,12 @@
         centerSub: tr('day_done')
       });
       primaryBtnHtml =
-        '<button type="button" class="primary-cta" data-action="open-modal" data-type="nap">' + esc(tr('add_nap_btn')) + '</button>';
+        '<button type="button" class="primary-cta" data-action="start-nap">' + esc(tr('start_nap')) + '</button>';
+      secondaryHtml =
+        '<div class="secondary-actions">' +
+          '<button type="button" class="ghost-btn" data-action="open-modal" data-type="nap">' + esc(tr('past_nap')) + '</button>' +
+          '<button type="button" class="ghost-btn" data-action="start-night">' + esc(tr('start_night')) + '</button>' +
+        '</div>';
     } else {
       // Awake
       var awakeMin = Math.max(0, (now - schedule.lastWakeMs) / E.MIN_MS);
@@ -2696,6 +2733,10 @@
   }
 
   function updateLiveCounters() {
+    if (syncTodayRollover() && !ui.modal && !isEditingText()) {
+      render();
+      return;
+    }
     if (ui.tab !== 'hoy' || !currentSchedule || !currentSchedule.isToday) return;
     var state = S.load();
     var now = Date.now();
@@ -3026,6 +3067,7 @@
 
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) {
+        syncTodayRollover();
         updateLiveCounters();
         if (Y) {
           if (typeof Y.reconnectRealtime === 'function' && typeof Y.isRealtimeConnected === 'function' && !Y.isRealtimeConnected()) {
@@ -3044,11 +3086,20 @@
       }
     });
 
+    global.addEventListener('pageshow', function () {
+      if (syncTodayRollover() && !ui.modal && !isEditingText()) render();
+    });
+
+    global.addEventListener('focus', function () {
+      if (syncTodayRollover() && !ui.modal && !isEditingText()) render();
+    });
+
     // Live 1s ticker (DOM text only, never wipes inputs)
     setInterval(updateLiveCounters, 1000);
 
     // Periodic 60s full refresh when idle
     setInterval(function () {
+      syncTodayRollover();
       if (ui.tab === 'hoy' && !ui.modal && !isEditingText()) {
         render();
       }

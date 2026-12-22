@@ -312,6 +312,9 @@
       if (e.type === 'night') {
         var dk = toLocalDateKey(e.startMs);
         var h = new Date(e.startMs).getHours();
+        if (dk === dayKey && h >= 16 && h < 18 && e.endMs && (e.endMs - e.startMs) < 120 * MIN_MS) {
+          continue;
+        }
         if ((dk === dayKey && h >= 16) || (dk === nextDayKey && h < 4)) {
           list.push(e);
         }

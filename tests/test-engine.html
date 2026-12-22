@@ -878,6 +878,36 @@
       assert(actEarly.expectedEndMs === actNearEnd.expectedEndMs && actNearEnd.expectedEndMs === actOvertime.expectedEndMs, 'Active nap expectedEndMs remains fixed before end, 3m before end, and in overtime');
       assert(schedNearEnd.nextEvent.idealMs === actEarly.expectedEndMs && schedOvertime.nextEvent.idealMs === actEarly.expectedEndMs && schedOvertime.nextEvent.isOvertime === true, 'nextEvent.idealMs locks to expectedEndMs and marks isOvertime when past due');
 
+      // 30. Short accidental early-evening night entry does not lock day into night_logged; new i18n keys
+      var shortNightSt = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'sn1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'sn2', type: 'night', startMs: E.timeStringToMs(dayKey, '16:30'), endMs: E.timeStringToMs(dayKey, '17:10') }
+        ]
+      };
+      var schedShortNight = E.predictDaySchedule(dayKey, shortNightSt, E.timeStringToMs(dayKey, '17:30'));
+      assert(schedShortNight.mode !== 'night_logged', 'Short completed night entry at 16:30 (40m) does not force night_logged');
+      var realNightSt = {
+        profile: baseState.profile,
+        dayNapOverrides: {},
+        activeSession: null,
+        entries: [
+          { id: 'rn1', type: 'wake', startMs: wakeMs, endMs: null },
+          { id: 'rn2', type: 'night', startMs: E.timeStringToMs(dayKey, '20:30'), endMs: E.timeStringToMs(E.addDaysToKey(dayKey, 1), '06:30') }
+        ]
+      };
+      var schedRealNight = E.predictDaySchedule(dayKey, realNightSt, E.timeStringToMs(dayKey, '21:00'));
+      assert(schedRealNight.mode === 'night_logged', 'Normal evening night entry (20:30, 10h) sets mode to night_logged');
+      window.SiestaI18n.setLang('es');
+      var esRoll = window.SiestaI18n.t('go_today_btn') === 'Ir a Hoy' && window.SiestaI18n.t('past_day_viewing', { day: 'Ayer' }) === '📅 Viendo Ayer' && window.SiestaI18n.t('stale_night_hint').indexOf('Despertó') !== -1;
+      window.SiestaI18n.setLang('en');
+      var enRoll = window.SiestaI18n.t('go_today_btn') === 'Go to Today' && window.SiestaI18n.t('past_day_viewing', { day: 'Yesterday' }) === '📅 Viewing Yesterday' && window.SiestaI18n.t('stale_night_hint').indexOf('Woke up') !== -1;
+      window.SiestaI18n.setLang('es');
+      assert(esRoll && enRoll, 'Rollover and stale-night hint keys resolve cleanly in ES and EN');
+
       // Render summary
       var passed = results.filter(function (r) { return r.ok; }).length;
       var failed = results.length - passed;

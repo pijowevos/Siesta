@@ -1,4 +1,4 @@
-const CACHE_NAME = 'siesta-v19';
+const CACHE_NAME = 'siesta-v20';
 const APP_SHELL = [
   './',
   './index.html',
